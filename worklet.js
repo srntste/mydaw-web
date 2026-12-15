@@ -37,8 +37,8 @@ registerProcessor('mydaw', class extends AudioWorkletProcessor {
     x.process(frames);
     for (let c = 0; c < out.length; c++) out[c].set(new Float32Array(x.memory.buffer, x.out_ptr(c), frames));
     if (++this.n % 12 === 0) {
-      const s = new Float64Array(14 + 9);
-      s.set(new Float64Array(x.memory.buffer, x.status(), 14)); s[14] = Math.min(8, input.length); s.set(this.peak, 15); this.peak.fill(0);
+      const len = x.status_len(), s = new Float64Array(len + 9);
+      s.set(new Float64Array(x.memory.buffer, x.status(), len)); s[len] = Math.min(8, input.length); s.set(this.peak, len + 1); this.peak.fill(0);
       this.port.postMessage(s);
     }
     return true;

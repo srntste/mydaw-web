@@ -29,6 +29,7 @@
 <div id="panel" hidden>
   <label id="drvbox">ASIO<select id="driver"></select></label>
   <label id="micbox">iPadの方式<select id="mic"><option value="1">本番・録音（A/Bに分ける）</option><option value="0">Apple Musicと一緒</option></select></label>
+  <label id="loopbox">入力<select id="loop"><option value="0">全部ドラム</option><option value="1">1・2=ミュージック 3・4=ドラム</option></select></label>
   <button id="connect"><span>つなぎ直す</span></button>
   <button id="asio"><span>ドライバ設定</span></button>
   <span class="fill"></span>
@@ -53,13 +54,11 @@
       <span class="only-manual"><button id="here" title="再生位置を1小節目にする"><span>再生位置に</span></button><button id="snap" title="近くの音の立ち上がりに合わせる"><span>立ち上がりに</span></button></span>
       <button data-nudge="-5"><span>−5ms</span></button><button data-nudge="5"><span>+5ms</span></button>
       <span class="fill"></span>
+      <button id="addtrack" title="この曲に重ねて鳴らす音源を足す"><span>＋トラック</span></button><input id="file2" type="file" accept="audio/*,video/mp4,.mp3,.m4a,.wav,.mp4" multiple hidden>
       <button id="out" title="縮小"><span>−</span></button><button id="in" title="拡大"><span>＋</span></button>
     </div>
     <div id="lanes">
       <div class="corner"></div>
-      <div class="track" data-track="oke"></div>
-      <div class="track" data-track="drum"></div>
-      <div class="track" data-track="click"></div>
       <div id="view"><canvas id="wave"></canvas><div id="cursor"></div></div>
     </div>
   </section>

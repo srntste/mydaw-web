@@ -1,11 +1,11 @@
-import { native, ipad, drivers, open, saveFile } from './backend.js';
+import { native, ipad, drivers, open, saveFile, TRACKS, LAYOUT, INPUTS } from './backend.js';
 import * as store from './store.js';
-import { Recorder, mixWav, channelWav } from './take.js';
+import { Recorder, mixWav, channelWav, chans, loudest as takePeak } from './take.js';
 import { reduce } from './analyze.js';
 import { beatSec, barSec, startSec, barsText, timeText, parseBpm, tapper, findOnset } from './timing.js';
 
 const $ = id => document.getElementById(id);
-const cfg = store.settings({ driver: '', mic: '1', routes: {}, rate: 48000, sound: 0, selected: '', oke: { db: 0, mute: false }, click: { db: -6, mute: false }, drum: { db: 0, mute: false } });
+const cfg = store.settings({ driver: '', mic: '1', loop: '0', routes: {}, rate: 48000, sound: 0, selected: '', oke: { db: 0, mute: false }, click: { db: -6, mute: false }, drum: { db: 0, mute: false } });
 // 出力先の表。つなぎ方ごとに別々に覚える。数字はビットで、1=出力1, 2=出力2, 4=出力3, 8=出力4
 const PRESET = { ab: { oke: 15, drum: 15, click: 12 }, lr: { oke: 1, drum: 1, click: 2 }, all: { oke: 15, drum: 15, click: 15 } };
 for (const [k, p] of [['ab', 'ab'], ['lr', 'lr'], ['music', 'all']]) cfg.routes[k] ??= { ...PRESET[p], vol: Array(8).fill(0) };
@@ -17,7 +17,9 @@ let songs = [], cur = null;            // 曲の一覧と、選んでいる曲
 let out = null, opening = null;        // 音の出口
 let pcm = null, pcmRate = 0, peaks = null, loadId = 0, loading = false;
 let playing = false, pos = 0, posAt = 0, wantUntil = 0, calls = 0, callsAt = 0;
-let takes = [], take = null, drum = null; // 録音の一覧、選んでいる録音、その波形と音
+let takes = [], take = null, drum = null, loop = null; // 録音の一覧、選んでいる録音、そのドラムとミュージックの波形と音
+let extra = {};                        // 足したトラックの波形と音（トラックのidごと）
+let ins = 0;                           // 届いている入力の数
 let rec = null;                        // 録音中だけ入る
 let view = { start: 0, span: 10 };     // 波形の表示範囲（秒）
 let dirty = true;
@@ -27,24 +29,44 @@ const guard = f => async (...a) => { try { await f(...a); } catch (e) { console.
 
 /* ---------- 音の出口 ---------- */
 const outs = () => Math.min(8, out?.channels ?? 4);
-const route = () => cfg.routes[ipad && cfg.mic === '0' ? 'music' : outs() >= 4 ? 'ab' : 'lr'];
-/** 表をエンジンの倍率に直す。1/2や3/4の両方ならステレオ、片方だけならモノラルにまとめる */
-function matrix() {
-  const r = route(), m = [];
-  for (const t of ['oke', 'drum', 'click']) for (let n = 0; n < 8; n++) {
-    const v = r[t] >> n & 1 ? toGain(r.vol[n] ?? 0) * toGain(r.lv[t][outs() >= 4 ? n >> 1 : n] ?? 0) : 0, pair = (r[t] >> (n & ~1) & 3) === 3;
-    m.push(...(pair ? (n & 1 ? [0, v] : [v, 0]) : [v / 2, v / 2]));
-  }
-  return m;
+const route = () => cfg.routes[routeName()];
+
+/* トラック。元からある4種類の設定はcfgに、足したトラックの設定は曲に入れる。
+   slotはエンジンの置き場所で、0=オケ 1=ドラム 2=一緒に録ったミュージック 3〜=足したトラック。クリックは最後 */
+const COLORS = ['#a78bfa', '#ffb454', '#4ade80', '#60a5fa'];
+const FIXED = { oke: { key: 'oke', name: 'オケ', slot: 0 }, loop: { key: 'loop', name: 'ミュージック', slot: 2, color: '#8b9dff' }, drum: { key: 'drum', name: 'ドラム', slot: 1 }, click: { key: 'click', name: 'クリック', slot: TRACKS } };
+const added = () => (cur?.tracks ?? []).map(t => ({ key: t.id, name: t.name, slot: t.slot, color: COLORS[(t.slot - 3) % COLORS.length], t }));
+const splitting = () => !!(rec ? rec.take.loop : take?.loop);
+const lanes = () => [FIXED.oke, ...added(), ...(splitting() ? [FIXED.loop] : []), FIXED.drum, FIXED.click];
+const routeName = () => ipad && cfg.mic === '0' ? 'music' : outs() >= 4 ? 'ab' : 'lr';
+/** 出力先のビット。決めていなければオケと同じ */
+const to = l => (l.t ? l.t.to?.[routeName()] : route()[l.key]) ?? route().oke;
+const setTo = (l, v) => { if (l.t) (l.t.to ??= {})[routeName()] = v; else route()[l.key] = v; keepLane(l); };
+const lv = l => l.t ? (l.t.lv ??= {})[routeName()] ??= [0, 0, 0, 0] : route().lv[l.key] ??= [0, 0, 0, 0];
+const muted = l => l.t ? !!l.t.mute : l.key === 'loop' ? !!take?.loopMute : cfg[l.key].mute;
+function setMute(l, v) { if (l.t) l.t.mute = v; else if (l.key === 'loop') { if (take) { take.loopMute = v; store.saveTake(take).catch(e => say(e.message, true)); } } else cfg[l.key].mute = v; keepLane(l); }
+/** 足したトラックの設定は曲と一緒に残す。スライダーを動かしている間は書き込みをまとめる */
+let keepTimer = 0;
+function keepLane(l) { if (!l.t) return; const song = cur; clearTimeout(keepTimer); keepTimer = setTimeout(() => songs.includes(song) && store.save([song]).catch(e => say(e.message, true)), 300); }
+const toGain = db => db <= -60 ? 0 : 10 ** (db / 20), dbText = db => db <= -60 ? '-∞' : (db > 0 ? '+' : '') + db.toFixed(1);
+/** 出力先の表をエンジンの倍率に直す。1/2や3/4の両方ならステレオ、片方だけならモノラルにまとめる */
+function matrix(l) {
+  const bits = to(l), vol = route().vol, level = lv(l);
+  return Array.from({ length: 8 }, (_, n) => {
+    const v = bits >> n & 1 ? toGain(vol[n] ?? 0) * toGain(level[outs() >= 4 ? n >> 1 : n] ?? 0) : 0, pair = (bits >> (n & ~1) & 3) === 3;
+    return pair ? (n & 1 ? [0, v] : [v, 0]) : [v / 2, v / 2];
+  }).flat();
 }
-const toGain = db => db <= -60 ? 0 : 10 ** (db / 20), gain = t => t.mute ? 0 : 1;
 /** メーター用: 出している先のうち一番大きい音量 */
-const loudest = t => { const r = route(), big = outs() >= 4; return Math.max(0, ...r.lv[t].map((db, i) => r[t] & (big ? 3 << i * 2 : 1 << i) ? toGain(db) : 0)); };
+const loudest = l => { const big = outs() >= 4; return Math.max(0, ...lv(l).map((db, i) => to(l) & (big ? 3 << i * 2 : 1 << i) ? toGain(db) : 0)); };
 
 function push() {
   store.saveSettings(cfg);
   if (!out) return;
-  const p = [gain(cfg.oke), rec ? 0 : gain(cfg.drum), gain(cfg.click), cfg.sound, cur?.countIn ?? 0, cur ? 1 : 0, ...matrix()];
+  const vol = Array(TRACKS + 1).fill(0), m = Array((TRACKS + 1) * 16).fill(0);
+  // 録音中は、前に録った音を鳴らさない
+  for (const l of lanes()) { vol[l.slot] = muted(l) || (rec && (l.key === 'drum' || l.key === 'loop')) ? 0 : 1; m.splice(l.slot * 16, 16, ...matrix(l)); }
+  const p = [LAYOUT, cfg.sound, cur?.countIn ?? 0, cur ? 1 : 0, ...vol, ...m];
   if (cur) { p.push(cur.offset * out.rate, beatSec(cur) * out.rate, cur.num); }
   out.set(p);
 }
@@ -56,33 +78,33 @@ function deviceLabel() {
   showRoutes();
 }
 
-const NAMES = { oke: 'オケ', drum: 'ドラム', click: 'クリック' };
 const pa = () => outs() >= 4 && route().click & 3 && !(ipad && cfg.mic === '0');
-function flip(track, mask) {
-  const r = route(); r[track] = r[track] & mask ? r[track] & ~mask : r[track] | mask;
-  push(); showRoutes(); if (track === 'click') say(pa() ? 'クリックがA（PA側）からも出ます。' : '', pa());
+function flip(l, mask) {
+  setTo(l, to(l) & mask ? to(l) & ~mask : to(l) | mask);
+  push(); showRoutes(); if (l.key === 'click') say(pa() ? 'クリックがA（PA側）からも出ます。' : '', pa());
 }
 function showRoutes() {
   const n = outs(), r = route(), big = n >= 4;
-  document.querySelectorAll('[data-route]').forEach(b => {
+  for (const l of lanes()) els[l.key]?.querySelectorAll('[data-route]').forEach(b => {
     const i = +b.dataset.route, mask = big ? 3 << i * 2 : 1 << i; b.mask = mask; b.textContent = big ? 'AB'[i] : 'LR'[i];
     b.title = big ? ['出力A（1/2・PA）', '出力B（3/4・イヤホン）'][i] : ['左（出力1）', '右（出力2）'][i];
-    const t = b.closest('[data-track]').dataset.track; b.setAttribute('aria-pressed', String(!!(r[t] & mask)));
-    const [range, out] = [b.nextElementSibling, b.nextElementSibling.nextElementSibling], db = r.lv[t][i];
-    range.value = db; out.textContent = db <= -60 ? '-∞' : (db > 0 ? '+' : '') + db.toFixed(1); range.setAttribute('aria-label', `${NAMES[t]}の音量 ${b.title}`);
+    b.setAttribute('aria-pressed', String(!!(to(l) & mask)));
+    const range = b.nextElementSibling, db = lv(l)[i];
+    range.value = db; range.nextElementSibling.textContent = dbText(db); range.setAttribute('aria-label', `${l.name}の音量 ${b.title}`);
   });
   document.querySelector('[data-preset=ab]').hidden = !big;
   const box = $('matrix'), make = (tag, cls, text = '') => { const e = document.createElement(tag); e.className = cls; e.textContent = text; box.append(e); return e; };
-  box.replaceChildren(); box.style.gridTemplateColumns = `64px repeat(${n}, minmax(0, 1fr))`;
+  box.replaceChildren(); box.style.gridTemplateColumns = `84px repeat(${n}, minmax(0, 1fr))`;
   make('span', 'name', 'テスト音');
   for (let i = 0; i < n; i++) {
     const b = make('button', '', `出力${i + 1}${i < 4 && big ? `（${'AABB'[i]}${'左右'[i % 2]}）` : i < 2 ? `（${'左右'[i]}）` : ''}`);
     b.dataset.tone = 1 << i; b.dataset.hz = [440, 550, 880, 1100][i % 4]; b.setAttribute('aria-pressed', 'false');
     b.onclick = guard(async () => { const on = b.getAttribute('aria-pressed') === 'true'; if (rec) return; if (playing) await toggle(); const was = outs(); await connect(); if (was !== outs()) { say('出力の数が変わりました。もう一度押してください。'); return; } tones(on ? null : document.querySelector(`[data-tone="${1 << i}"]`)); });
   }
-  for (const t in NAMES) {
-    make('span', 'name', NAMES[t]).dataset.c = t;
-    for (let i = 0; i < n; i++) { const b = make('button', '', r[t] >> i & 1 ? '出す' : '−'); b.dataset.c = t; b.setAttribute('aria-label', `${NAMES[t]}を出力${i + 1}に出す`); b.setAttribute('aria-pressed', String(!!(r[t] >> i & 1))); b.onclick = () => flip(t, 1 << i); }
+  for (const l of lanes()) {
+    const paint = e => { if (l.color) e.style.setProperty('--c', l.color); else e.dataset.c = l.key; }, bits = to(l);
+    paint(make('span', 'name', l.name));
+    for (let i = 0; i < n; i++) { const b = make('button', '', bits >> i & 1 ? '出す' : '−'); paint(b); b.setAttribute('aria-label', `${l.name}を出力${i + 1}に出す`); b.setAttribute('aria-pressed', String(!!(bits >> i & 1))); b.onclick = () => flip(l, 1 << i); }
   }
   make('span', 'name', '音量');
   for (let i = 0; i < n; i++) {
@@ -135,15 +157,23 @@ function toClip(buf) {
   return { pcm: d, peaks: pk };
 }
 async function sendClips() {
-  const id = loadId;
+  const id = loadId, list = added();
   await out?.song(0, pcm);
-  if (id === loadId) await sendDrum();
+  if (id === loadId) await sendTake();
+  for (let slot = 3; slot < TRACKS && id === loadId; slot++) { const l = list.find(x => x.slot === slot); if (l || sent.has(slot)) await sendExtra(slot, l?.t); }
 }
-const sendDrum = async () => out?.song(1, drum ? drum.pcm : new Int16Array(0), drum ? Math.round(drum.start * out.rate) : 0);
+const sent = new Set(); // 前の曲のトラックが残らないように、使った場所を覚えておく
+const put = async (slot, c, start) => out?.song(slot, c ? c.pcm : new Int16Array(0), c ? Math.round(start * out.rate) : 0);
+async function sendExtra(slot, t) { const c = t && extra[t.id]; if (c) sent.add(slot); else sent.delete(slot); await put(slot, c, t?.start ?? 0); }
+async function sendTake() { const id = loadId, [d, l] = [drum, loop]; await put(1, d, d?.start); if (id === loadId) await put(2, l, l?.start); }
+/** 録音を [ドラム, ミュージック] に分けて開く */
 async function openTake(t, rate) {
-  if (!t) return null;
-  try { return { ...toClip(await decode('録音', await (await mixWav(t)).arrayBuffer(), rate)), start: t.start }; }
-  catch (e) { console.error(e); return null; }
+  const one = async part => {
+    if (!t || !chans(t, part).length) return null;
+    try { return { ...toClip(await decode('録音', await (await mixWav(t, part)).arrayBuffer(), rate)), start: t.start }; }
+    catch (e) { console.error(e); return null; }
+  };
+  return [await one('drum'), await one('loop')];
 }
 
 /** 音源のない項目を作って選ぶ。録音ボタンの直後にも使うので、途中で待たない（待つとSafariで音が出せない） */
@@ -151,24 +181,28 @@ function blank() {
   const no = songs.reduce((m, s) => Math.max(m, s.empty ? +(s.name.match(/\d+$/)?.[0] ?? 0) : 0), 0) + 1;
   const s = { id: crypto.randomUUID(), name: `曲なし ${no}`, empty: true, bpm: 120, num: 4, den: 4, offset: 0, countIn: 1, auto: false, order: (songs.at(-1)?.order ?? 0) + 1 };
   songs.push(s); cur = s; cfg.selected = s.id; loadId++; loading = false;
-  pcm = new Int16Array(0); pcmRate = out?.rate || cfg.rate; peaks = take = drum = null; takes = [];
-  showTakes(); showSong(); list(); push(); fit(); seek(startSec(s));
+  pcm = new Int16Array(0); pcmRate = out?.rate || cfg.rate; peaks = take = drum = loop = null; takes = []; extra = {};
+  showTracks(); showTakes(); showSong(); list(); push(); fit(); seek(startSec(s));
   store.save([s]).catch(e => say(`保存できませんでした（${e.message}）`, true));
 }
 
 async function load() {
   const id = ++loadId, song = cur, rate = out?.rate || cfg.rate;
-  loading = true; pcm = peaks = drum = null; dirty = true;
+  loading = true; pcm = peaks = drum = loop = take = null; takes = []; extra = {}; showTracks(); showTakes(); dirty = true;
   say(`「${song.name}」を読み込んでいます`);
   try {
     const data = song.empty ? null : await store.file(song.id);
     const buf = data && await decode(song.name, data, rate);
     if (id !== loadId) return;
-    const found = await store.takes(song.id), last = found.at(-1) || null, d = await openTake(last, rate);
+    const found = await store.takes(song.id), last = found.at(-1) || null, d = await openTake(last, rate), more = {}, bad = [];
+    for (const t of song.tracks ?? []) {
+      if (id !== loadId) return;
+      try { more[t.id] = toClip(await decode(t.name, await store.file(t.id), rate)); } catch (e) { console.error(e); bad.push(t.name); }
+    }
     if (id !== loadId) return;
-    takes = found; take = last; drum = d; ({ pcm, peaks } = buf ? toClip(buf) : { pcm: new Int16Array(0), peaks: null }); pcmRate = rate; showTakes();
+    takes = found; take = last; [drum, loop] = d; extra = more; ({ pcm, peaks } = buf ? toClip(buf) : { pcm: new Int16Array(0), peaks: null }); pcmRate = rate; showTracks(); showTakes();
     if (out) { await sendClips(); if (id !== loadId) return; push(); }
-    fit(); seek(startSec(song)); say();
+    fit(); seek(startSec(song)); say(bad.length ? `開けないトラックがあります: ${bad.join('、')}` : '', !!bad.length);
     if (song.auto && !song.autoRes) detect(song);
   } finally { if (id === loadId) { loading = false; dirty = true; } }
 }
@@ -223,6 +257,41 @@ const addFiles = guard(async files => {
   if (bad.length) say(`追加できませんでした（コピー防止付きか、対応していない形式）: ${bad.join('、')}`, true);
 });
 
+/* ---------- トラックを足す ---------- */
+const addTracks = guard(async files => {
+  if (!files.length) return;
+  if (playing || loading) { say('止めてからトラックを足してください。'); return; }
+  if (!cur) { blank(); await sendClips(); }
+  const song = cur, id = loadId, bad = []; let full = false;
+  loading = true;
+  try {
+    for (const f of files) {
+      const slot = Array.from({ length: TRACKS - 3 }, (_, i) => i + 3).find(n => !song.tracks?.some(t => t.slot === n));
+      if (!slot) { full = true; break; }
+      say(`「${f.name}」を足しています`);
+      const data = await f.arrayBuffer(); let c;
+      try { c = toClip(await decode(f.name, data.slice(0), pcmRate)); } catch { bad.push(f.name); continue; }
+      const t = { id: crypto.randomUUID(), name: f.name.replace(/\.[^.]+$/, ''), slot, start: 0 };
+      await store.addTrack({ ...song, tracks: [...song.tracks ?? [], t] }, t.id, data);
+      (song.tracks ??= []).push(t);
+      if (id !== loadId) return;
+      extra[t.id] = c; await sendExtra(slot, t);
+    }
+  } finally { if (id === loadId) { loading = false; showTracks(); push(); fit(); seek(startSec(song)); } }
+  if (bad.length || full) say([bad.length && `足せませんでした（コピー防止付きか、対応していない形式）: ${bad.join('、')}`, full && `足せるのは${TRACKS - 3}本までです。`].filter(Boolean).join(' '), true); else say();
+});
+const dropTrack = async t => {
+  if (playing || loading) { say('止めてから削除してください。'); return; }
+  await store.removeTrack({ ...cur, tracks: cur.tracks.filter(x => x !== t) }, t.id);
+  cur.tracks.splice(cur.tracks.indexOf(t), 1); delete extra[t.id]; showTracks(); await sendExtra(t.slot); push(); fit(); seek(startSec(cur));
+};
+/** 音源の頭を再生位置に置く。もう一度押すと曲の頭に戻す */
+const placeTrack = guard(async t => {
+  if (playing || loading) { say('止めてから動かしてください。'); return; }
+  t.start = t.start ? 0 : Math.round(pos * 1e5) / 1e5; const at = pos;
+  await store.save([cur]); showTracks(); await sendExtra(t.slot, t); push(); clampView(); seek(at);
+});
+
 function showSong() {
   const on = !!cur;
   for (const id of ['bpm', 'sig', 'count', 'tap', 'here', 'snap', 'auto', 'manual', 'half', 'double', 'shift']) $(id).disabled = !on || (cur.empty && (id === 'auto' || id === 'snap'));
@@ -268,13 +337,18 @@ const record = guard(async () => {
   await connect();
   if (loading || !pcm) { say('読み込みが終わるまで少し待ってください。'); return; }
   if (made) await sendClips();
+  let split = cfg.loop === '1' && !ipad;
+  if (split && out.hasInput) {
+    for (let i = 0; i < 20 && !ins; i++) await new Promise(r => setTimeout(r, 50));
+    if (ins < 4) { say(`入力が${ins}本しか届いていないので、ミュージックを分けて録れません。AMS-44をつなぐか、出力の設定の「入力」を「全部ドラム」にしてください。`, true); return; }
+  }
   if (!out.hasInput) { say('マイクの入力が見つかりません。AMS-44の接続と、マイクの許可を確認してください。', true); return; }
   tones(null);
-  if (!cur.empty && pos >= endSec() - .01) seek(startSec(cur));
+  if (songEnd() && pos >= songEnd() - .01) seek(startSec(cur));
   // 聞いてから叩いた音が届くまでの遅れの分、前にずらして置く
-  rec = new Recorder({ id: crypto.randomUUID(), songId: cur.id, no: (takes.at(-1)?.no ?? 0) + 1, date: Date.now(), rate: out.rate, start: pos - out.latency / out.rate });
-  push(); await out.record(); playing = true; posAt = performance.now(); wantUntil = posAt + 250; showPlay();
-  say(out.micName ? `録音中: ${out.micName}` : '録音中');
+  rec = new Recorder({ id: crypto.randomUUID(), songId: cur.id, no: (takes.at(-1)?.no ?? 0) + 1, date: Date.now(), rate: out.rate, start: pos - out.latency / out.rate, ...(split && { loop: true, loopMute: !!songEnd() }) });
+  showTracks(); push(); await out.record(); playing = true; posAt = performance.now(); wantUntil = posAt + 250; showPlay();
+  say(split ? `録音中（入力1・2=ミュージック、3・4=ドラム）${pa() && !cfg.click.mute ? '。クリックがAからも出ているので、ミュージック側に入ります' : ''}` : out.micName ? `録音中: ${out.micName}` : '録音中');
 });
 async function finish() {
   const r = rec; playing = false; wantUntil = performance.now() + 250; showPlay();
@@ -290,12 +364,15 @@ async function keep(r) {
     if (r.error) throw new Error(`録音を最後まで保存できませんでした（${r.error.message}）。端末の空き容量を確認してください。`);
     if (!t.frames) throw new Error('マイクの音が届きませんでした。録音は残っていません。');
     takes.push(t); await useTake(t);
-    say(Math.max(...t.peak) < .001 ? '録音しましたが、ほぼ無音です。AMS-44の入力つまみとマイクを確認してください。' : `録音しました（入力${t.ch}本）`, Math.max(...t.peak) < .001);
-  } finally { loading = false; push(); dirty = true; }
+    const quiet = takePeak(t, 'drum') < .001, noMusic = t.loop && takePeak(t, 'loop') < .001;
+    if (quiet) say(`録音しましたが、ドラムがほぼ無音です。${t.loop ? 'マイクを3番と4番の端子に挿しているか、' : ''}入力つまみとマイクを確認してください。`, true);
+    else if (noMusic) say('ドラムは録れましたが、ミュージックが無音です。AMS-44のLOOPBACKをオン、切替スイッチをMUSICにして、曲がAMS-44から鳴っているか確認してください。', true);
+    else say(t.loop ? `ミュージックとドラムを別々に録音しました。${t.loopMute ? '曲と二重になるので、ミュージックはミュートしてあります。' : ''}` : `録音しました（入力${t.ch}本）`);
+  } finally { loading = false; showTracks(); push(); dirty = true; }
 }
 async function useTake(t) {
-  take = t; showTakes(); drum = await openTake(t, out?.rate || cfg.rate); dirty = true;
-  await sendDrum(); push(); if (cur) seek(startSec(cur));
+  take = t; showTakes(); [drum, loop] = await openTake(t, out?.rate || cfg.rate); showTracks(); dirty = true;
+  await sendTake(); push(); if (cur) seek(startSec(cur));
 }
 function seek(sec) {
   pos = sec; posAt = performance.now(); wantUntil = posAt + 150;
@@ -307,8 +384,8 @@ function tones(button) {
   out?.tone(button ? +button.dataset.tone : 0, button ? +button.dataset.hz : 0);
 }
 
-const hold = {};
-function meter(name, peak, m = document.querySelector(`[data-track=${name}] > .meter`)) {
+const hold = {}, els = {}; // elsはトラックの見出し（オケなどの名前か、足したトラックのidごと）
+function meter(name, peak, m = els[name].querySelector('.meter')) {
   const db = peak > 0 ? 20 * Math.log10(peak) : -99, now = performance.now(), x = v => Math.max(0, Math.min(100, (v + 60) / 60 * 100));
   const h = hold[name] ??= { db: -99, t: 0, bar: -99 };
   h.bar = Math.max(db, h.bar - 2.5);
@@ -317,8 +394,9 @@ function meter(name, peak, m = document.querySelector(`[data-track=${name}] > .m
   m.classList.toggle('clip', h.db > -0.05);
 }
 function inputs(n, peaks) {
-  const box = $('inputs'); n = Math.min(n, 4);
-  if (box.childElementCount !== n) box.innerHTML = Array.from({ length: n }, (_, i) => `<div>${i + 1}<div class="meter" data-in="${i}"><i></i><s></s></div></div>`).join('');
+  const box = $('inputs'), split = rec ? rec.take.loop : cfg.loop === '1' && !ipad; ins = n; n = Math.min(n, 4);
+  const key = n + (split ? 's' : ''); if (box.dataset.key !== key) box.innerHTML = Array.from({ length: n }, (_, i) => `<div>${split && i < 2 ? '曲' : ''}${i + 1}<div class="meter" data-in="${i}"><i></i><s></s></div></div>`).join('');
+  box.dataset.key = key;
   for (let i = 0; i < n; i++) meter(`in${i}`, peaks[i], box.querySelector(`[data-in="${i}"]`));
 }
 async function poll() {
@@ -335,7 +413,8 @@ async function poll() {
           if (playing && !s.data[0]) { playing = false; showPlay(); o.stop(); if (cur) seek(startSec(cur)); }
           else { pos = s.data[1] / o.rate; posAt = now; }
         }
-        meter('oke', Math.max(s.data[2], s.data[3]) * loudest('oke')); meter('click', s.data[4] * loudest('click')); meter('drum', s.data[5] * loudest('drum')); inputs(s.data[14], s.data.slice(15));
+        for (const l of lanes()) if (els[l.key]) meter(l.key, s.data[2 + l.slot] * loudest(l));
+        inputs(s.data[INPUTS], s.data.slice(INPUTS + 1));
       }
     }
   } catch (e) { console.error(e); }
@@ -344,12 +423,14 @@ async function poll() {
 
 /* ---------- 波形 ---------- */
 const canvas = $('wave'), g = canvas.getContext('2d');
-const RULER = 26, lane = n => { const e = document.querySelector(`[data-track=${n}]`); return [e.offsetTop - canvas.parentElement.offsetTop, e.offsetHeight]; };
+const RULER = 26, lane = key => { const e = els[key]; return [e.offsetTop - canvas.parentElement.offsetTop, e.offsetHeight]; };
 const drumEnd = () => drum ? drum.start + drum.pcm.length / 2 / pcmRate : 0;
+/** 曲の終わり（足したトラックも含めて一番長い音源）。音源がなければ0 */
+const songEnd = () => Math.max((pcm?.length ?? 0) / 2 / pcmRate || 0, ...added().map(({ t }) => extra[t.id] ? t.start + extra[t.id].pcm.length / 2 / pcmRate : 0));
 /** 再生が終わる位置。曲がなければ録音の終わり、それもなければ終わりはない */
-const endSec = () => pcm?.length ? pcm.length / 2 / pcmRate : drumEnd() || Infinity;
+const endSec = () => songEnd() || drumEnd() || Infinity;
 /** 画面に表示する長さ */
-const length = () => pcm?.length ? pcm.length / 2 / pcmRate : pcm ? Math.max(30, drumEnd(), playing ? pos + 15 : 0) : 10;
+const length = () => songEnd() || (pcm ? Math.max(30, drumEnd(), playing ? pos + 15 : 0) : 10);
 function fit() { const s = cur ? Math.min(0, startSec(cur)) : 0; view = { start: s, span: length() - s }; dirty = true; }
 function clampView() {
   const lo = cur ? Math.min(0, startSec(cur)) : 0, full = length() - lo;
@@ -387,7 +468,7 @@ function draw() {
   const wave = (name, { pcm, peaks }, start, rate, back, front) => {
     const [y, high] = lane(name), top = y + 6, half = (high - 12) / 2, mid = top + half, a = Math.max(0, X(start)), b = Math.min(w, X(start + peaks.length * 128 / rate));
     if (b <= a) return;
-    g.fillStyle = back; g.fillRect(a, top, b - a, half * 2);
+    g.fillStyle = back ?? front; if (!back) g.globalAlpha = .14; g.fillRect(a, top, b - a, half * 2); g.globalAlpha = 1;
     // 芯と、その外側の薄い光を1回ずつまとめて塗る（ぼかしはiPadで重いので使わない）
     const core = new Path2D(), glow = new Path2D();
     const per = rate / px, raw = pcm && per < 256, n = raw ? pcm.length / 2 : peaks.length / 2, size = raw ? 1 : 256;
@@ -402,10 +483,11 @@ function draw() {
     g.fillStyle = front; g.globalAlpha = .28; g.fill(glow); g.globalAlpha = 1; g.fill(core);
   };
   if (peaks) wave('oke', { pcm, peaks }, 0, pcmRate, '#0c2630', '#22d3ee');
-  if (rec) wave('drum', { peaks: rec.peaks }, rec.take.start, rec.take.rate, '#3a0d18', '#ff4d5e');
-  else if (drum) wave('drum', drum, drum.start, pcmRate, '#2e1022', '#ff4da6');
+  for (const l of added()) if (extra[l.key]) wave(l.key, extra[l.key], l.t.start, pcmRate, null, l.color);
+  if (rec) { wave('drum', { peaks: rec.views[0].peaks }, rec.take.start, rec.take.rate, '#3a0d18', '#ff4d5e'); if (rec.take.loop) wave('loop', { peaks: rec.views[1].peaks }, rec.take.start, rec.take.rate, null, FIXED.loop.color); }
+  else { if (drum) wave('drum', drum, drum.start, pcmRate, '#2e1022', '#ff4da6'); if (loop && els.loop) wave('loop', loop, loop.start, pcmRate, null, FIXED.loop.color); }
   if (cur) { const x = X(cur.offset); g.fillStyle = '#ffc83d'; g.fillRect(Math.round(x), 0, 1, h); g.beginPath(); g.moveTo(x, 0); g.lineTo(x + 7, 0); g.lineTo(x, 8); g.fill(); }
-  g.fillStyle = '#262c3b'; for (const y of [RULER, lane('drum')[0], clickTop]) g.fillRect(0, y - 1, w, 1);
+  g.fillStyle = '#262c3b'; for (const l of lanes()) if (els[l.key]) g.fillRect(0, lane(l.key)[0] - 1, w, 1);
 }
 function frame() {
   const t = playing ? pos + Math.min(.2, (performance.now() - posAt) / 1000) : pos;
@@ -442,21 +524,39 @@ box.addEventListener('wheel', e => {
 }, { passive: false });
 
 /* ---------- 画面の部品 ---------- */
-for (const [name, label] of [['oke', 'オケ'], ['drum', 'ドラム'], ['click', 'クリック']]) {
-  const el = document.querySelector(`[data-track=${name}]`), t = cfg[name];
-  el.innerHTML = `<div class="r"><strong>${label}</strong>${name === 'click' ? '<select aria-label="音色"><option value="0">電子音</option><option value="1">木</option><option value="2">チッ</option></select>' : name === 'drum' ? '<select id="take" aria-label="録音"></select>' : ''}<button data-k="mute" title="ミュート">M</button></div>
-    ${[0, 1].map(n => `<div class="r"><button data-route="${n}"></button><input type="range" min="-60" max="${name === 'click' ? 18 : 12}" step="0.5"><output></output></div>`).join('')}<div class="meter"><i></i><s></s></div>${name === 'drum' ? '<div class="r"><button class="w" id="save" title="ドラムだけを1つのWAVにする">書き出し</button><button class="w" id="split" title="マイクごとに分けてWAVにする">別々に</button><button class="w" id="deltake">削除</button></div><div class="r" id="inputs"></div>' : ''}`;
-  const show = () => { el.querySelector('[data-k]').setAttribute('aria-pressed', String(t.mute)); push(); };
+function buildTrack(l) {
+  const name = l.key, el = els[name] = Object.assign(document.createElement('div'), { className: 'track' });
+  el.dataset.track = l.t ? 'extra' : name; if (l.color) el.style.setProperty('--c', l.color);
+  el.innerHTML = `<div class="r"><strong></strong>${name === 'click' ? '<select aria-label="音色"><option value="0">電子音</option><option value="1">木</option><option value="2">チッ</option></select>' : name === 'drum' ? '<select id="take" aria-label="録音"></select>' : ''}<button data-k="mute" title="ミュート">M</button></div>
+    ${[0, 1].map(n => `<div class="r"><button data-route="${n}"></button><input type="range" min="-60" max="${name === 'click' ? 18 : 12}" step="0.5"><output></output></div>`).join('')}${l.t ? '<div class="r"><div class="meter"><i></i><s></s></div><button class="s" data-k="place"></button><button class="s" data-k="del">削除</button></div>' : '<div class="meter"><i></i><s></s></div>'}${name === 'drum' ? '<div class="r"><button class="w x" id="save" title="曲やクリックを入れず、ドラムだけを1つのWAVで保存する">ドラムだけ保存</button><button class="w" id="split" title="マイクごとに分けたWAVで保存する">マイク別</button><button class="w" id="deltake">削除</button></div><div class="r" id="inputs"></div>' : ''}`;
+  const title = el.querySelector('strong'); title.textContent = title.title = l.name;
+  const mute = el.querySelector('[data-k=mute]'), show = () => mute.setAttribute('aria-pressed', String(muted(l)));
   el.querySelectorAll('input').forEach((range, n) => {
-    const put = db => { route().lv[name][n] = db; const o = range.nextElementSibling; range.value = db; o.textContent = db <= -60 ? '-∞' : (db > 0 ? '+' : '') + db.toFixed(1); push(); };
-    range.oninput = () => put(+range.value); range.ondblclick = () => put(LEVEL[name]);
+    const put = db => { lv(l)[n] = db; range.value = db; range.nextElementSibling.textContent = dbText(db); keepLane(l); push(); };
+    range.oninput = () => put(+range.value); range.ondblclick = () => put(LEVEL[name] ?? 0);
   });
-  el.querySelector('[data-k]').onclick = () => { t.mute = !t.mute; show(); };
-  el.querySelectorAll('[data-route]').forEach(b => b.onclick = () => flip(name, b.mask));
+  mute.onclick = () => { if (name === 'loop' && rec) return; setMute(l, !muted(l)); show(); push(); };
+  el.querySelectorAll('[data-route]').forEach(b => b.onclick = () => flip(l, b.mask));
+  if (l.t) {
+    const place = el.querySelector('[data-k=place]'); place.textContent = l.t.start ? '頭へ' : '位置'; place.title = l.t.start ? '曲の頭に戻す' : 'この音源の頭を、今の再生位置に置く';
+    place.onclick = () => placeTrack(l.t); twice(el.querySelector('[data-k=del]'), () => dropTrack(l.t));
+  }
   const sel = el.querySelector('select');
   if (name === 'click') { sel.value = cfg.sound; sel.onchange = () => { cfg.sound = +sel.value; push(); sel.blur(); }; }
   show();
+  return el;
 }
+/** トラックの並びを作り直す。元からある3本はそのまま使い、足した分だけ入れ替える */
+function showTracks() {
+  const list = lanes(), box = $('lanes');
+  for (const key in els) if (!(key in cfg) || key === 'loop') { els[key].remove(); delete els[key]; delete hold[key]; }
+  box.style.gridTemplateRows = ['26px', ...list.map(l => l.t ? '158px' : { oke: 'minmax(146px,1fr)', loop: '130px', drum: 'minmax(218px,1.1fr)', click: '146px' }[l.key])].join(' ');
+  let prev = box.querySelector('.corner');
+  list.forEach((l, i) => { const e = els[l.key] ?? buildTrack(l); e.style.gridRow = i + 2; if (prev.nextElementSibling !== e) prev.after(e); prev = e; });
+  $('view').style.gridRow = `1 / ${list.length + 2}`;
+  showRoutes(); dirty = true;
+}
+showTracks();
 $('play').onclick = toggle; $('rec').onclick = record;
 
 /** 2回押すと実行する（消す操作用） */
@@ -470,7 +570,7 @@ function showTakes() {
   if (!takes.length) $('take').append(new Option('録音なし', ''));
   $('take').value = take?.id ?? '';
   for (const id of ['take', 'save', 'split', 'deltake']) $(id).disabled = !take;
-  if (take && take.ch < 2) $('split').disabled = true;
+  if (take && chans(take).length < 2) $('split').disabled = true;
 }
 $('take').onchange = guard(async () => {
   if (playing || loading) { showTakes(); say('止めてから録音を選んでください。'); return; }
@@ -482,20 +582,20 @@ twice($('deltake'), async () => {
 });
 let ready = null; // 書き出しの準備ができたファイル
 const exportTake = split => guard(async () => {
-  if (playing || loading || !take) { say('止めてから書き出してください。'); return; }
+  if (playing || loading || !take) { say('止めてから保存してください。'); return; }
   const key = take.id + split, base = `${cur.name}_ドラム${take.no}`;
   if (ready?.key !== key) {
-    say('書き出しています');
-    const list = split ? await Promise.all(take.peak.map(async (_, c) => [`${base}_入力${c + 1}`, await channelWav(take, c)])) : [[base, await mixWav(take)]];
+    say('ドラムを保存しています');
+    const list = split ? await Promise.all(chans(take).map(async c => [`${base}_入力${c + 1}`, await channelWav(take, c)])) : [[base, await mixWav(take)]];
     ready = { key, list };
   }
   const { list } = ready;
-  if (native) { const paths = []; for (const [n, b] of list) paths.push(await saveFile(n, b)); ready = null; say(`書き出しました: ${paths.join('、')}`); return; }
+  if (native) { const paths = []; for (const [n, b] of list) paths.push(await saveFile(n, b)); ready = null; say(`保存しました: ${paths.join('、')}`); return; }
   const files = list.map(([n, b]) => new File([b], n.replace(/[\\/:*?"<>|]/g, '_') + '.wav', { type: 'audio/wav' }));
   if (navigator.canShare?.({ files })) {
-    try { await navigator.share({ files }); say('書き出しました。'); }
+    try { await navigator.share({ files }); say('保存しました。'); }
     catch (e) { if (e.name === 'NotAllowedError') { say('準備ができました。もう一度押してください。'); return; } if (e.name !== 'AbortError') throw e; say(); }
-  } else { for (const f of files) { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); } say('書き出しました。'); }
+  } else { for (const f of files) { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); } say('保存しました。'); }
   ready = null;
 });
 $('save').onclick = exportTake(false); $('split').onclick = exportTake(true);
@@ -523,6 +623,8 @@ document.querySelectorAll('[data-nudge]').forEach(b => b.onclick = () => edit({ 
 $('in').onclick = () => zoom(.5, Math.max(0, Math.min(1, (pos - view.start) / view.span))); $('out').onclick = () => zoom(2);
 $('add').onclick = () => $('file').click();
 $('blank').onclick = guard(async () => { if (playing || loading) { say('止めてから押してください。'); return; } blank(); await sendClips(); say('「録音」でドラムだけを録れます。クリックが要らなければ、クリックのMを押してください。'); });
+$('addtrack').onclick = () => $('file2').click();
+$('file2').onchange = async () => { const f = [...$('file2').files]; $('file2').value = ''; await addTracks(f); };
 $('file').onchange = async () => { const f = [...$('file').files]; $('file').value = ''; await addFiles(f); };
 document.ondragover = e => e.preventDefault();
 document.ondrop = e => { e.preventDefault(); if (e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]); };
@@ -537,17 +639,22 @@ $('del').onclick = guard(async () => {
   if (playing) { say('再生中は削除できません。'); return; }
   if (!sure) { label.textContent = '本当に？'; sure = setTimeout(reset, 3000); return; }
   reset();
-  const i = songs.indexOf(cur); await store.remove(cur.id); songs.splice(i, 1);
-  loadId++; loading = false; cur = null; pcm = peaks = drum = take = null; takes = []; showTakes(); pos = 0; view = { start: 0, span: 10 }; dirty = true; showSong(); list(); push();
+  const i = songs.indexOf(cur); await store.remove(cur); songs.splice(i, 1);
+  loadId++; loading = false; cur = null; pcm = peaks = drum = loop = take = null; takes = []; extra = {}; showTracks(); showTakes(); pos = 0; view = { start: 0, span: 10 }; dirty = true; showSong(); list(); push();
   if (songs.length) await select(songs[Math.min(i, songs.length - 1)]);
 });
 $('device').onclick = () => { const p = $('panel'); p.hidden = !p.hidden; $('device').setAttribute('aria-expanded', String(!p.hidden)); if (p.hidden) tones(null); };
+$('loop').onchange = () => {
+  if (rec) { $('loop').value = cfg.loop; say('録音を止めてから切り替えてください。'); return; }
+  cfg.loop = $('loop').value; store.saveSettings(cfg); $('loop').blur();
+  say(cfg.loop === '1' ? 'マイクは3番と4番の端子に挿し、AMS-44のLOOPBACKをオン、切替スイッチをMUSICにしてください。' : 'AMS-44のLOOPBACKはオフにしてください。オンのままだと、曲がマイク1・2に混ざります。');
+};
 const reconnect = guard(async () => { await disconnect(); await connect(); });
 $('connect').onclick = reconnect;
 for (const id of ['driver', 'mic']) $(id).onchange = () => { cfg[id] = $(id).value; store.saveSettings(cfg); reconnect(); };
-document.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => { Object.assign(route(), PRESET[b.dataset.preset]); push(); showRoutes(); say(pa() ? 'クリックがA（PA側）からも出ます。' : '', pa()); });
+document.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => { Object.assign(route(), PRESET[b.dataset.preset]); delete route().loop; for (const l of added()) { delete l.t.to?.[routeName()]; keepLane(l); } push(); showRoutes(); say(pa() ? 'クリックがA（PA側）からも出ます。' : '', pa()); });
 $('asio').onclick = guard(async () => { if (rec || playing) { say('止めてから開いてください。'); return; } await connect(); await out.panel(); });
-const KEYS = { ' ': toggle, r: record, k: () => document.querySelector('[data-track=click] [data-k=mute]').click(), t: onTap, Home: () => $('home').click(), Enter: () => $('home').click(), PageDown: () => step(1), PageUp: () => step(-1) };
+const KEYS = { ' ': toggle, r: record, k: () => els.click.querySelector('[data-k=mute]').click(), t: onTap, Home: () => $('home').click(), Enter: () => $('home').click(), PageDown: () => step(1), PageUp: () => step(-1) };
 document.addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target.matches('input[type=text],select')) return;
   if (e.key === 'Enter' && e.target.matches('button,li')) return;
@@ -560,7 +667,7 @@ document.addEventListener('keyup', e => { if (e.key === ' ' && !e.target.matches
 /* ---------- 起動 ---------- */
 guard(async () => {
   $('drvbox').hidden = !native; $('micbox').hidden = !ipad;
-  $('asio').hidden = !native; $('mic').value = cfg.mic;
+  $('asio').hidden = !native; $('mic').value = cfg.mic; $('loopbox').hidden = ipad; $('loop').value = cfg.loop;
   showSong(); showTakes(); deviceLabel(); list(); frame(); poll();
   songs = await store.songs(); cur = songs.find(s => s.id === cfg.selected) || songs[0] || null;
   showSong(); list();

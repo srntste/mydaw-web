@@ -1,6 +1,8 @@
 // 音の出口。Windowsアプリ（ASIO）とブラウザ（AudioWorklet）を同じ形で使えるようにする。
 export const native = !!window.__TAURI__;
 const CHUNK = 1 << 17;
+/** エンジンに置ける音源の数と、status().data の中で入力の数が入る場所（crates/engine の TRACKS, STATUS） */
+export const TRACKS = 11, LAYOUT = 2, INPUTS = 2 + TRACKS + 1 + 8;
 const invoke = (...a) => window.__TAURI__.core.invoke(...a);
 
 export const drivers = () => native ? invoke('drivers') : Promise.resolve([]);
@@ -80,6 +82,7 @@ async function openWeb({ useMic }) {
   const channels = Math.min(8, Math.max(2, ctx.destination.maxChannelCount));
   if (channels > 2) Object.assign(ctx.destination, { channelCount: channels, channelCountMode: 'explicit', channelInterpretation: 'discrete' });
   const [bytes] = await Promise.all([fetch('engine.wasm').then(r => r.arrayBuffer()), ctx.audioWorklet.addModule('worklet.js')]);
+  if (!WebAssembly.Module.exports(await WebAssembly.compile(bytes)).some(e => e.name === `layout_${LAYOUT}`)) { ctx.close(); throw new Error('更新の途中です。ページを開き直してください。'); }
   const node = new AudioWorkletNode(ctx, 'mydaw', {
     numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [channels],
     channelCountMode: 'max', channelInterpretation: 'discrete', processorOptions: { bytes, channels }
@@ -87,10 +90,10 @@ async function openWeb({ useMic }) {
   node.connect(ctx.destination);
   if (mic?.active) ctx.createMediaStreamSource(mic).connect(node);
   let recorded = null;
-  let last = null, calls = 0, loaded = null, dead = '', lock = null;
+  let last = null, calls = 0, loaded = [], dead = '', lock = null;
   node.onprocessorerror = () => dead = '音声の処理が止まりました';
   node.port.onmessage = ({ data }) => {
-    if (data === 'loaded') { loaded?.(); return; }
+    if (data === 'loaded') { loaded.shift()?.(); return; }
     if (data === 'recorded') { recorded?.(); return; }
     if (data.input) { self.onInput?.(data.input, data.ch); return; }
     calls++;
@@ -107,7 +110,7 @@ async function openWeb({ useMic }) {
     name: channels >= 4 ? 'AMS-44' : 'ステレオ出力', rate: ctx.sampleRate, channels, note,
     set: p => send('set', p),
     song(which, pcm, start = 0) {
-      const done = new Promise(r => loaded = r);
+      const done = new Promise(r => loaded.push(r));
       send('song_begin', which, pcm.length);
       for (let i = 0; i < pcm.length; i += CHUNK) { const c = pcm.slice(i, i + CHUNK); node.port.postMessage(['song_chunk', c], [c.buffer]); }
       send('song_end', which, start);
