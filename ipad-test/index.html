@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>MyDAW 出力テスト</title>
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;--bg:#2b2c2e;--panel:#36373a;--line:#1c1d1e;--ink:#d9dadb;--dim:#a0a2a5;--lcd:#15191a;--lcdink:#b9d3c6;--on:#d8a441;--bad:#e0705f}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Hiragino Sans","Yu Gothic UI",Meiryo,system-ui,sans-serif;-webkit-user-select:none;user-select:none;-webkit-text-size-adjust:100%}
+header,section{padding:12px 16px;border-bottom:1px solid var(--line)}
+header{background:var(--panel)}
+h1{font-size:17px;margin:0 0 10px}
+p{margin:8px 0 0;font-size:13px;color:var(--dim)}
+.lcd{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--lcd);border:1px solid #000;border-radius:3px;color:var(--lcdink)}
+.lcd div{padding:6px 10px;border-right:1px solid #000;font-size:12px}
+.lcd div:last-child{border:0}
+.lcd b{display:block;font:600 22px/1.2 "SF Mono",Menlo,Consolas,monospace;white-space:nowrap}
+button{min-height:44px;padding:4px 10px;font:inherit;color:var(--ink);background:#4a4c50;border:1px solid var(--line);border-radius:3px;cursor:pointer;touch-action:manipulation}
+button:focus-visible{outline:2px solid #8fb4d8;outline-offset:1px}
+button[aria-pressed=true]{background:var(--on);color:#1a1400}
+button:disabled{opacity:.4;cursor:default}
+.t{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:8px;padding:6px 16px;border-bottom:1px solid var(--line)}
+.t>button{text-align:left}
+.a{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+.a button{padding:4px 2px;font-size:14px}
+@media(max-width:620px){.t{grid-template-columns:minmax(0,1fr)}.lcd{grid-template-columns:repeat(2,minmax(0,1fr))}.lcd b{font-size:19px}}
+#log{-webkit-user-select:text;user-select:text;font:12px/1.5 "SF Mono",Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;color:var(--dim)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+</style>
+</head>
+<body>
+<header>
+  <h1>出力テスト</h1>
+  <div class="lcd">
+    <div>使える出力<b id="ch">--</b></div><div>使える入力<b id="in">--</b></div>
+    <div>レート<b id="sr">--</b></div><div>エンジン<b id="st">--</b></div>
+  </div>
+  <p id="msg" role="status">消音モードを切り、上から順に押して、聞こえた場所を選んでください。A・BはAMS-44のヘッドフォン端子、本体はiPadのスピーカーです。</p>
+</header>
+<main id="tests"></main>
+<section>
+  <div class="row"><button id="stop">音を止める</button><button id="copy">結果をコピー</button></div>
+  <pre id="log"></pre>
+</section>
+<script>
+{
+const $=id=>document.getElementById(id);
+const TESTS=[
+ {n:'普通の再生',run:()=>tag(2,[0,1])},
+ {n:'Web Audio（設定なし）',run:()=>web('playback',null)},
+ {n:'左だけ',run:()=>web('playback',[0])},
+ {n:'右だけ',run:()=>web('playback',[1])},
+ {n:'3/4だけ（Web Audio）',run:()=>web('playback',[2,3])},
+ {n:'3/4だけ（4chファイル）',run:()=>tag(4,[2,3])},
+ {n:'入力を調べる（マイクを許可）',run:input,ans:[]},
+ {n:'入力を開いたまま3/4だけ',run:()=>web('play-and-record',[2,3],true)},
+ {n:'Apple Musicを流してから重ねる',run:()=>web('ambient',[0,1]),ans:['重なった','曲が止まる','音なし']}
+];
+const ANS=['A','B','本体','音なし'];
+let ctx=null,timer=0,el=null,url='',mic=null,run=0;
+const lines=[],answers={};
+const log=s=>{lines.push(s);render()};
+const render=()=>{$('log').textContent=report()};
+const report=()=>TESTS.map((t,i)=>answers[i]?`${i+1} ${t.n}: ${answers[i]}`:'').filter(Boolean).concat('',lines.slice(-40)).join('\n').trim();
+const session=t=>{const s=navigator.audioSession;if(!s)return '非対応';try{s.type=t;return s.type}catch(e){return 'エラー '+e.message}};
+
+$('tests').innerHTML=TESTS.map((t,i)=>`<div class="t"><button data-t="${i}" aria-pressed="false">${i+1}. ${t.n}</button><div class="a">${(t.ans||ANS).map(a=>`<button data-a="${i}" aria-pressed="false">${a}</button>`).join('')}</div></div>`).join('');
+
+function stop(keepMic){
+  run++;clearInterval(timer);timer=0;
+  if(el){el.pause();el.removeAttribute('src');el.load();el=null}
+  if(url){URL.revokeObjectURL(url);url=''}
+  if(ctx){ctx.onstatechange=null;ctx.close().catch(()=>{});ctx=null}
+  if(mic&&!keepMic){mic.getTracks().forEach(t=>t.stop());mic=null}
+  document.querySelectorAll('[data-t]').forEach(b=>b.setAttribute('aria-pressed','false'));
+}
+// 0.3秒鳴って0.2秒休む音のWAV
+function wav(nch,on){
+  const sr=48000,n=sr,ext=nch>2,h=ext?68:44,d=new DataView(new ArrayBuffer(h+n*nch*2)),s=(o,t)=>[...t].forEach((c,i)=>d.setUint8(o+i,c.charCodeAt(0)));
+  s(0,'RIFF');d.setUint32(4,h-8+n*nch*2,true);s(8,'WAVEfmt ');d.setUint32(16,ext?40:16,true);d.setUint16(20,ext?0xFFFE:1,true);d.setUint16(22,nch,true);d.setUint32(24,sr,true);d.setUint32(28,sr*nch*2,true);d.setUint16(32,nch*2,true);d.setUint16(34,16,true);
+  if(ext){d.setUint16(36,22,true);d.setUint16(38,16,true);d.setUint32(40,0x33,true);[1,0,0,0,0,0,16,0,128,0,0,170,0,56,155,113].forEach((b,i)=>d.setUint8(44+i,b))}
+  s(h-8,'data');d.setUint32(h-4,n*nch*2,true);
+  for(let i=0;i<n;i++){const p=i%24000,e=p<14400?Math.min(1,p/240,(14400-p)/240):0,v=Math.sin(2*Math.PI*880*i/sr)*e*9000;on.forEach(c=>d.setInt16(h+(i*nch+c)*2,v,true))}
+  return new Blob([d.buffer],{type:'audio/wav'});
+}
+async function tag(nch,on){
+  const s=session('playback');
+  el=new Audio();el.loop=true;el.playsInline=true;url=URL.createObjectURL(wav(nch,on));el.src=url;
+  const e=el,id=run;
+  await e.play();
+  setTimeout(()=>{if(id===run)log(`  audio ${nch}ch 位置${e.currentTime.toFixed(2)} 音量${e.volume} 消音${e.muted} セッション${s}`)},700);
+}
+async function web(type,chs,withMic){
+  const id=run;
+  if(withMic){await openMic();if(id!==run)return}
+  const s=session(type);
+  const c=ctx=new (window.AudioContext||window.webkitAudioContext)();
+  c.onstatechange=()=>show(c);
+  const wake=c.resume();
+  await Promise.race([wake,new Promise(r=>setTimeout(r,2000))]);
+  if(id!==run)return;
+  const d=c.destination,max=d.maxChannelCount;
+  show(c);
+  const meter=c.createAnalyser();
+  let out=null;
+  if(chs){
+    if(chs.some(x=>x>=Math.max(2,max))){log(`  出力${max}chのため${chs.map(x=>x+1).join('/')}は使えません`);say(`この状態では出力が${max}chなので、3/4は鳴らせません。次へ進んでください。`);stop(withMic);return}
+    let m='';
+    // 3ch以上のときだけ出力の設定を変える（2chは触らない）
+    if(max>2)try{d.channelCount=max;d.channelCountMode='explicit';d.channelInterpretation='discrete'}catch(e){m=e.message;log('  設定エラー '+m)}
+    out=c.createChannelMerger(max>2?d.channelCount:2);out.connect(d);
+  }
+  const click=type==='ambient';let next=c.currentTime+.1,beat=0;
+  const tick=()=>{
+    if(next<c.currentTime)next=c.currentTime+.05;
+    while(next<c.currentTime+.3){
+      const o=c.createOscillator(),g=c.createGain(),len=click?.04:.3;
+      o.frequency.value=click?(beat%4?1000:1600):(chs&&chs[0]===0?440:880);
+      g.gain.setValueAtTime(0,next);g.gain.linearRampToValueAtTime(.3,next+.004);g.gain.setValueAtTime(.3,next+len-.01);g.gain.linearRampToValueAtTime(0,next+len);
+      o.connect(g);g.connect(meter);
+      if(out)chs.forEach(x=>g.connect(out,0,x));else g.connect(d);
+      o.start(next);o.stop(next+len+.02);o.onended=()=>g.disconnect();
+      next+=.5;beat++;
+    }
+  };
+  tick();timer=setInterval(tick,60);
+  const t0=c.currentTime,buf=new Float32Array(2048);let pk=0;
+  const look=setInterval(()=>{meter.getFloatTimeDomainData(buf);for(const v of buf)pk=Math.max(pk,Math.abs(v))},30);
+  setTimeout(()=>{clearInterval(look);if(id===run)log(`  出力${max}ch 設定${d.channelCount}ch ${c.sampleRate}Hz ${c.state} 進み${(c.currentTime-t0).toFixed(2)}秒 波形${pk.toFixed(2)} セッション${s}`)},1000);
+}
+async function openMic(){
+  if(mic&&mic.active)return;
+  session('play-and-record');
+  mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:{ideal:4}}});
+}
+async function input(){
+  if(!navigator.mediaDevices){log('  入力は非対応');return}
+  await openMic();
+  const t=mic.getAudioTracks()[0],s=t.getSettings(),cap=t.getCapabilities?t.getCapabilities():{};
+  $('in').textContent=(s.channelCount||'?')+'ch';
+  log(`  入力「${t.label}」 ${s.channelCount||'?'}ch 最大${cap.channelCount?cap.channelCount.max:'?'}ch ${s.sampleRate||'?'}Hz`);
+  for(const d of await navigator.mediaDevices.enumerateDevices())if(d.kind.startsWith('audio'))log(`  機器 ${d.kind==='audioinput'?'入力':'出力'}「${d.label}」`);
+  say('入力を調べました。次へ進んでください。');
+}
+function show(c){$('ch').textContent=c.destination.maxChannelCount+'ch';$('sr').textContent=(c.sampleRate/1000).toFixed(1)+'k';$('st').textContent=c.state==='running'?'動作中':'停止'}
+const say=t=>{$('msg').textContent=t};
+
+document.querySelectorAll('[data-t]').forEach(b=>b.onclick=async()=>{
+  const i=+b.dataset.t,again=b.getAttribute('aria-pressed')==='true',keep=i===6||i===7;
+  stop(keep);if(again)return;
+  b.setAttribute('aria-pressed','true');log(`[${i+1}] ${TESTS[i].n}`);say('聞こえた場所を右のボタンで選んでください。');
+  const id=run;
+  try{await TESTS[i].run()}catch(e){if(id===run){log(`  エラー ${e.name}: ${e.message}`);say('この方法は使えませんでした。次へ進んでください。')}}
+});
+document.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>{
+  answers[b.dataset.a]=b.textContent;stop(b.dataset.a==='6');
+  document.querySelectorAll(`[data-a="${b.dataset.a}"]`).forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+  render();
+});
+$('stop').onclick=()=>stop();
+$('copy').onclick=async()=>{
+  const t=report()+'\n'+navigator.userAgent;
+  try{await navigator.clipboard.writeText(t);$('copy').textContent='コピーしました'}catch(e){$('copy').textContent='下を長押ししてコピー'}
+  setTimeout(()=>$('copy').textContent='結果をコピー',2500);
+};
+}
+</script>
+</body>
+</html>
