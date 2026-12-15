@@ -14,6 +14,7 @@
     <button id="prev" title="前の曲（PageUp）"><svg viewBox="0 0 16 16"><path d="M3 3h2v10H3zM13 3v10L6 8z"/></svg><span>前の曲</span></button>
     <button id="home" title="曲の先頭（Home）"><svg viewBox="0 0 16 16"><path d="M13 3v10L5 8z"/><path d="M3 3h1v10H3z"/></svg><span>先頭</span></button>
     <button id="play" title="再生/停止（スペース）" aria-pressed="false"><svg viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z"/></svg><span>再生</span></button>
+    <button id="rec" title="録音（R）" aria-pressed="false"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/></svg><span>録音</span></button>
     <button id="next" title="次の曲（PageDown）"><svg viewBox="0 0 16 16"><path d="M11 3h2v10h-2zM3 3v10l7-5z"/></svg><span>次の曲</span></button>
   </div>
   <div class="lcd"><div><b id="bars">1.1.000</b><small>小節.拍.ティック</small></div><div><b id="time">0:00.000</b><small>分:秒</small></div></div>
@@ -27,11 +28,14 @@
 </header>
 <div id="panel" hidden>
   <label id="drvbox">ASIO<select id="driver"></select></label>
-  <label id="micbox">iPadの方式<select id="mic"><option value="1">本番（A/Bに分ける）</option><option value="0">Apple Musicと一緒</option></select></label>
-  <label>出し方<select id="mode"><option value="auto">自動</option><option value="1">左=オケ 右=クリック</option><option value="2">練習（全部まとめる）</option></select></label>
+  <label id="micbox">iPadの方式<select id="mic"><option value="1">本番・録音（A/Bに分ける）</option><option value="0">Apple Musicと一緒</option></select></label>
   <button id="connect"><span>つなぎ直す</span></button>
-  <button data-tone="3" data-hz="440" aria-pressed="false"><span>テスト音 A</span></button>
-  <button data-tone="12" data-hz="880" aria-pressed="false"><span>テスト音 B</span></button>
+  <button id="asio"><span>ドライバ設定</span></button>
+  <span class="fill"></span>
+  <button data-preset="ab"><span>A=オケ B=オケ+クリック</span></button>
+  <button data-preset="lr"><span>左=オケ 右=クリック</span></button>
+  <button data-preset="all"><span>全部まとめる</span></button>
+  <div id="matrix"></div>
 </div>
 <p id="msg" role="status"></p>
 <main>
@@ -42,9 +46,11 @@
   </aside>
   <section id="arrange">
     <div class="tools">
+      <span>クリック</span>
+      <div class="seg"><button id="auto" aria-pressed="false"><span>自動</span></button><button id="manual" aria-pressed="false"><span>手入力</span></button></div>
       <span>1小節目</span><output id="off">0.000</output>
-      <button id="here" title="再生位置を1小節目にする"><span>再生位置に</span></button>
-      <button id="snap" title="近くの音の立ち上がりに合わせる"><span>立ち上がりに</span></button>
+      <span class="only-auto"><button id="half" title="BPMを半分にする"><span>÷2</span></button><button id="double" title="BPMを倍にする"><span>×2</span></button><button id="shift" title="1拍目を次の拍にずらす"><span>1拍ずらす</span></button></span>
+      <span class="only-manual"><button id="here" title="再生位置を1小節目にする"><span>再生位置に</span></button><button id="snap" title="近くの音の立ち上がりに合わせる"><span>立ち上がりに</span></button></span>
       <button data-nudge="-5"><span>−5ms</span></button><button data-nudge="5"><span>+5ms</span></button>
       <span class="fill"></span>
       <button id="out" title="縮小"><span>−</span></button><button id="in" title="拡大"><span>＋</span></button>
@@ -52,6 +58,7 @@
     <div id="lanes">
       <div class="corner"></div>
       <div class="track" data-track="oke"></div>
+      <div class="track" data-track="drum"></div>
       <div class="track" data-track="click"></div>
       <div id="view"><canvas id="wave"></canvas><div id="cursor"></div></div>
     </div>

@@ -10,19 +10,34 @@ async function openNative({ driver }) {
   // 命令は送った順に届ける
   let queue = Promise.resolve(), token = 0;
   const send = (cmd, args) => queue = queue.then(() => invoke(cmd, args));
-  return {
-    name: d.driver.replace(/ ASIO Driver$/, ''), rate: d.sample_rate, channels: d.outputs,
+  let timer = 0;
+  const pull = async () => {
+    const b = await invoke('record_read'), data = new Float32Array(b.slice(4));
+    if (data.length) self.onInput?.(data, d.inputs);
+    return new Uint8Array(b)[0] === 1;
+  };
+  const self = {
+    name: d.driver.replace(/ ASIO Driver$/, ''), rate: d.sample_rate, channels: d.outputs, latency: d.latency, hasInput: d.inputs > 0,
     set: p => send('set', { params: p }),
-    async song(pcm) {
+    async song(which, pcm, start = 0) {
       const my = ++token; // 途中で別の曲に変わったら送るのをやめる
       await send('song_begin');
       for (let i = 0; i < pcm.length; i += CHUNK) {
         if (my !== token) return;
         const c = pcm.slice(i, i + CHUNK); await send('song_chunk', new Uint8Array(c.buffer)); }
-      if (my === token) await send('song_end');
+      if (my === token) await send('song_end', { which, start });
     },
     play: () => { invoke('awake', { on: true }); return send('play'); },
     stop: () => { invoke('awake', { on: false }); return send('stop'); },
+    async record() {
+      invoke('awake', { on: true }); await send('record');
+      const loop = async () => { await pull().catch(() => {}); if (timer) timer = setTimeout(loop, 100); };
+      timer = setTimeout(loop, 100);
+    },
+    async recordEnd() {
+      clearTimeout(timer); timer = 0; await send('record_end');
+      for (let i = 0; i < 40 && !await pull(); i++) await new Promise(r => setTimeout(r, 50));
+    },
     seek: pos => send('seek', { pos }),
     tone: (mask, hz) => send('tone', { mask, hz }),
     async status() {
@@ -30,24 +45,34 @@ async function openNative({ driver }) {
       if (!s) return { dead: '音声が止まりました' };
       return s.reset ? { dead: '機器の設定が変わりました' } : { data: s.data, calls: s.callbacks };
     },
-    close: () => invoke('close')
+    panel: () => invoke('panel'),
+    close: () => { clearTimeout(timer); timer = 0; return invoke('close'); }
   };
+  return self;
 }
 
 export const ipad = !native && 'audioSession' in navigator && navigator.maxTouchPoints > 1;
+const USB = /ZOOM|AMS|USB/i;
 let mic = null;
 async function openWeb({ useMic }) {
   // AudioContextはボタンを押した直後に作らないとSafariで鳴らない
   const ctx = new AudioContext({ latencyHint: 'interactive' });
   const resumed = ctx.resume();
   let note = '';
-  if (ipad && useMic) {
+  const ask = async extra => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 4 }, ...extra } });
+  const stopMic = () => { mic?.getTracks().forEach(t => t.stop()); mic = null; };
+  if (useMic) {
     // AMS-44の3/4は、マイクを開いた状態で鳴ることを実機で確認している
     try {
-      navigator.audioSession.type = 'play-and-record';
-      if (!mic?.active) mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
-    } catch { navigator.audioSession.type = 'playback'; note = 'マイクが許可されていないので、Bから鳴らないかもしれません。'; }
-  } else if (ipad) { mic?.getTracks().forEach(t => t.stop()); mic = null; navigator.audioSession.type = 'ambient'; } // マイクを開くとApple Musicが止まる。ambientなら重ねられる
+      if (ipad) navigator.audioSession.type = 'play-and-record';
+      if (!mic?.active) mic = await ask();
+      // iPad本体のマイクが選ばれていたら、つないだ機器の方に替える
+      if (!USB.test(mic.getAudioTracks()[0].label)) {
+        const usb = (await navigator.mediaDevices.enumerateDevices()).find(d => d.kind === 'audioinput' && USB.test(d.label));
+        if (usb) { stopMic(); mic = await ask({ deviceId: { exact: usb.deviceId } }); }
+      }
+    } catch { if (ipad) navigator.audioSession.type = 'playback'; note = ipad ? 'マイクが許可されていないので、録音できません。Bから鳴らないかもしれません。' : ''; }
+  } else if (ipad) { stopMic(); navigator.audioSession.type = 'ambient'; } // マイクを開くとApple Musicが止まる。ambientなら重ねられる
   await Promise.race([resumed, new Promise(r => setTimeout(r, 2000))]);
   if (ctx.state !== 'running') await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 2000))]);
   if (ctx.state !== 'running') { ctx.close(); throw new Error('音声を開始できませんでした。もう一度押してください。'); }
@@ -56,31 +81,41 @@ async function openWeb({ useMic }) {
   if (channels > 2) Object.assign(ctx.destination, { channelCount: channels, channelCountMode: 'explicit', channelInterpretation: 'discrete' });
   const [bytes] = await Promise.all([fetch('engine.wasm').then(r => r.arrayBuffer()), ctx.audioWorklet.addModule('worklet.js')]);
   const node = new AudioWorkletNode(ctx, 'mydaw', {
-    numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [channels],
-    channelCount: channels, channelCountMode: 'explicit', channelInterpretation: 'discrete', processorOptions: { bytes, channels }
+    numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [channels],
+    channelCountMode: 'max', channelInterpretation: 'discrete', processorOptions: { bytes, channels }
   });
   node.connect(ctx.destination);
+  if (mic?.active) ctx.createMediaStreamSource(mic).connect(node);
+  let recorded = null;
   let last = null, calls = 0, loaded = null, dead = '', lock = null;
   node.onprocessorerror = () => dead = '音声の処理が止まりました';
   node.port.onmessage = ({ data }) => {
     if (data === 'loaded') { loaded?.(); return; }
+    if (data === 'recorded') { recorded?.(); return; }
+    if (data.input) { self.onInput?.(data.input, data.ch); return; }
     calls++;
     // 画面が読むまでの間のピークを残す
     if (last) for (let i = 2; i < data.length; i++) data[i] = Math.max(data[i], last[i]);
     last = data;
   };
   const send = (...m) => { node.port.postMessage(m); return Promise.resolve(); };
-  return {
+  const wake = () => navigator.wakeLock?.request('screen').then(l => { lock?.release(); lock = l; }, () => {});
+  const self = {
+    // ブラウザは入力側の遅れを教えないので、出力側の分だけ直す
+    latency: Math.round(((ctx.outputLatency || 0) + (ctx.baseLatency || 0)) * ctx.sampleRate), micName: mic?.getAudioTracks()[0].label ?? '',
+    get hasInput() { return !!mic?.active; },
     name: channels >= 4 ? 'AMS-44' : 'ステレオ出力', rate: ctx.sampleRate, channels, note,
     set: p => send('set', p),
-    song(pcm) {
+    song(which, pcm, start = 0) {
       const done = new Promise(r => loaded = r);
-      send('song_begin', pcm.length);
+      send('song_begin', which, pcm.length);
       for (let i = 0; i < pcm.length; i += CHUNK) { const c = pcm.slice(i, i + CHUNK); node.port.postMessage(['song_chunk', c], [c.buffer]); }
-      send('song_end');
+      send('song_end', which, start);
       return done;
     },
-    play() { navigator.wakeLock?.request('screen').then(l => { lock?.release(); lock = l; }, () => {}); return send('play'); },
+    play() { wake(); return send('play'); },
+    record() { wake(); return send('record'); },
+    recordEnd: () => Promise.race([new Promise(r => { recorded = r; send('record_end'); }), new Promise(r => setTimeout(r, 1500))]),
     stop() { lock?.release(); lock = null; return send('stop'); },
     seek: pos => send('seek', pos),
     tone: (mask, hz) => send('tone', mask, hz),
@@ -93,6 +128,15 @@ async function openWeb({ useMic }) {
     },
     close: () => ctx.close()
   };
+  return self;
 }
 
 export const open = opts => native ? openNative(opts) : openWeb(opts);
+
+/** Windowsアプリ用: ミュージックフォルダのMyDAWにWAVを書く。書いた場所を返す。 */
+export async function saveFile(name, blob) {
+  const path = await invoke('save_begin', { name });
+  try { for (let i = 0; i < blob.size; i += 1 << 20) await invoke('save_chunk', new Uint8Array(await blob.slice(i, i + (1 << 20)).arrayBuffer())); }
+  finally { await invoke('save_end'); }
+  return path;
+}

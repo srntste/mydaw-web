@@ -1,4 +1,4 @@
-:root{color-scheme:dark;--bg:#2b2c2e;--panel:#36373a;--btn:#4a4c50;--line:#1c1d1e;--ink:#d9dadb;--dim:#a0a2a5;--lcd:#15191a;--lcdink:#b9d3c6;--on:#d8a441;--bad:#e0705f;--ok:#6fae7c;--oke:#7f9db3;--click:#b09a72}
+:root{color-scheme:dark;--bg:#0b0d12;--panel:#12151d;--btn:#1e2230;--line:#262c3b;--ink:#e6eaf3;--dim:#929bb0;--lcd:#04060a;--lcdink:#5cf2ff;--on:#5cf2ff;--bad:#ff4d5e;--ok:#3dffa2;--oke:#22d3ee;--click:#c2ff3d;--drum:#ff4da6}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
 body{margin:0;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:13px/1.35 "Hiragino Sans","Yu Gothic UI",Meiryo,system-ui,sans-serif;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-text-size-adjust:100%;overflow:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
@@ -6,33 +6,33 @@ body{margin:0;display:flex;flex-direction:column;background:var(--bg);color:var(
 h2{font-size:13px;margin:0;flex:1}
 button,select,input{height:34px;font:inherit;color:var(--ink);background:var(--btn);border:1px solid var(--line);border-radius:3px;padding:0 10px;touch-action:manipulation}
 input,select{font-size:16px;padding:0 6px}
-input{background:var(--lcd);color:var(--lcdink);width:76px;text-align:center;font-family:"SF Mono",Menlo,Consolas,monospace}
+input{background:var(--lcd);color:var(--lcdink);width:68px;text-align:center;font-family:"SF Mono",Menlo,Consolas,monospace}
 button:focus-visible,select:focus-visible,input:focus-visible,#songs li:focus-visible{outline:2px solid #8fb4d8;outline-offset:1px}
 button:disabled{opacity:.4}
-button[aria-pressed=true]{background:var(--on);color:#1a1400}
+button[aria-pressed=true]{--g:var(--c,var(--on));color:var(--g);border-color:var(--g);background:color-mix(in srgb,var(--g) 16%,#0b0d12);box-shadow:0 0 10px color-mix(in srgb,var(--g) 45%,transparent);text-shadow:0 0 8px color-mix(in srgb,var(--g) 70%,transparent)}
 svg{width:16px;height:16px;fill:currentColor;display:block;margin:0 auto 1px}
 header,#panel,.tools,.head,.foot{display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--panel);border-bottom:1px solid var(--line);padding:6px 10px}
 .group{display:flex;align-items:center;gap:4px}
-header .group:first-child button{height:44px;min-width:54px;padding:0 6px;font-size:11px}
-#play{min-width:72px!important}
+header .group:first-child button{height:44px;min-width:48px;padding:0 4px;font-size:11px}
+#play{min-width:62px!important}
 label{display:flex;align-items:center;gap:5px;color:var(--dim);margin-right:4px;white-space:nowrap}
 .lcd{display:flex;background:var(--lcd);border:1px solid #000;border-radius:3px;color:var(--lcdink);height:44px}
-.lcd div{padding:3px 12px;width:132px;text-align:right}
+.lcd div{padding:3px 9px;width:122px;text-align:right}
 .lcd div+div{border-left:1px solid #000}
-.lcd b{display:block;font:600 20px/1.15 "SF Mono",Menlo,Consolas,monospace;white-space:nowrap}
-.lcd small{font-size:10px;color:#86a095}
+.lcd b{text-shadow:0 0 10px rgba(92,242,255,.65);display:block;font:600 20px/1.15 "SF Mono",Menlo,Consolas,monospace;white-space:nowrap}
+.lcd small{font-size:10px;color:#4d9aa6}
 #device{margin-left:auto;display:flex;align-items:center;gap:7px;height:44px}
 #lamp{width:9px;height:9px;border-radius:50%;background:#1a1b1c;border:1px solid #000}
-#lamp.on{background:var(--ok)}#lamp.bad{background:var(--bad)}
+#lamp.on{background:var(--ok);box-shadow:0 0 8px var(--ok)}#lamp.bad{background:var(--bad);box-shadow:0 0 8px var(--bad)}
 #msg{margin:0;padding:5px 10px;min-height:28px;border-bottom:1px solid var(--line);color:var(--dim)}
-#msg.bad{color:#fff;background:#8a3a2e}
+#msg.bad{color:#ffd9dd;background:#4a1220;border-bottom-color:var(--bad)}
 main{flex:1;min-height:0;display:grid;grid-template-columns:220px minmax(0,1fr)}
 aside{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}
 #songs{flex:1;overflow:auto;list-style:none;margin:0;padding:0}
 #songs li{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:4px;align-items:center;min-height:42px;padding:0 10px;border-bottom:1px solid var(--line);cursor:pointer}
 #songs li span:first-child,#songs li span:last-child{color:var(--dim)}
 #songs li span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#songs li[aria-current=true]{background:#50565d}
+#songs li[aria-current=true]{background:#162430;box-shadow:inset 3px 0 0 var(--on),inset 10px 0 16px -8px var(--on)}
 #songs li[aria-current=true] span{color:var(--ink)!important}
 .foot{border-top:1px solid var(--line);border-bottom:0}
 .foot button{flex:1;padding:0 4px}
@@ -40,21 +40,38 @@ aside{display:flex;flex-direction:column;min-height:0;border-right:1px solid var
 .tools button{padding:0 9px}
 .tools output{font-family:"SF Mono",Menlo,Consolas,monospace;min-width:62px;text-align:right}
 .fill{flex:1}
-#lanes{flex:1;min-height:0;display:grid;grid-template:26px minmax(140px,1fr) 140px / 216px minmax(0,1fr)}
+#lanes{flex:1;min-height:0;overflow:hidden auto;display:grid;grid-template:26px minmax(130px,1fr) minmax(196px,1.1fr) 136px / 216px minmax(0,1fr)}
 .corner,.track{grid-column:1;border-bottom:1px solid var(--line);border-right:1px solid var(--line);background:var(--panel)}
-.track{padding:8px 10px;display:flex;flex-direction:column;gap:6px;overflow:hidden;border-left:4px solid var(--oke)}
-.track[data-track=click]{border-left-color:var(--click)}
+.track{padding:8px 10px;display:flex;flex-direction:column;gap:6px;overflow:hidden;border-left:3px solid var(--c);--c:var(--oke)}
+.track strong{color:var(--c);text-shadow:0 0 10px color-mix(in srgb,var(--c) 60%,transparent)}
+.track [data-k=mute]{--c:var(--bad)}
+.track[data-track=drum]{--c:var(--drum)}
+.track.small button{font-size:12px}
+#rec{--c:var(--bad)}#rec svg{fill:var(--bad)}
+#play{--c:var(--ok)}
+#inputs{gap:4px;color:var(--dim);font-size:11px}#inputs div{flex:1;text-align:center}
+.track[data-track=click]{--c:var(--click)}
 .track .r{display:flex;align-items:center;gap:4px}
 .track strong{flex:1;font-weight:600}
 .track button{width:34px;height:32px;padding:0}
-.track select{height:32px;font-size:13px}
-.track input[type=range]{flex:1;width:auto;height:26px;padding:0;background:none;border:0;accent-color:#c8cacc;touch-action:none}
+.track button.w{width:auto;flex:1;font-size:12px}
+.track select{height:32px;font-size:13px;max-width:132px}
+.track input[type=range]{flex:1;width:auto;height:26px;padding:0;background:none;border:0;accent-color:var(--c);touch-action:none}
 .track output{width:38px;text-align:right;font-family:"SF Mono",Menlo,Consolas,monospace;font-size:12px}
 .meter{height:8px;background:#131415;border:1px solid #000;position:relative}
-.meter i{position:absolute;inset:0 auto 0 0;width:0;background:var(--ok)}
+.meter i{position:absolute;inset:0 auto 0 0;width:0;background:var(--c,var(--ok));box-shadow:0 0 7px var(--c,var(--ok))}
 .meter s{position:absolute;top:0;bottom:0;width:2px;left:0;background:var(--ink)}
 .meter.clip i,.meter.clip s{background:var(--bad)}
-#view{grid-column:2;grid-row:1/4;position:relative;overflow:hidden;touch-action:none}
+#view{grid-column:2;grid-row:1/5;position:relative;overflow:hidden;touch-action:none}
 #wave{position:absolute;inset:0;width:100%;height:100%;display:block}
-#cursor{position:absolute;top:0;bottom:0;left:0;width:1px;background:#f0f1f2;pointer-events:none}
+#cursor{position:absolute;top:0;bottom:0;left:0;width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 8px 1px var(--on),0 0 18px 2px var(--on);pointer-events:none}
 @media(max-width:900px){main{grid-template-columns:170px minmax(0,1fr)}#lanes{grid-template-columns:176px minmax(0,1fr)}}
+.seg{display:flex}.seg button{border-radius:3px 0 0 3px;--c:var(--click)}.seg button+button{border-radius:0 3px 3px 0;margin-left:-1px}
+.only-auto,.only-manual{display:flex;gap:8px}
+#matrix{flex-basis:100%;display:grid;gap:5px 8px;align-items:center;padding-right:max(0px,calc(100% - 760px))}
+#matrix .name{color:var(--c,var(--dim));white-space:nowrap}
+#matrix button{width:100%;height:36px;padding:0}
+#matrix .vol{display:flex;align-items:center;gap:4px}
+#matrix input{flex:1;width:auto;height:30px;padding:0;background:none;border:0;accent-color:var(--on);touch-action:none}
+#matrix output{width:34px;text-align:right;font:11px "SF Mono",Menlo,Consolas,monospace}
+[data-c=oke]{--c:var(--oke)}[data-c=drum]{--c:var(--drum)}[data-c=click]{--c:var(--click)}

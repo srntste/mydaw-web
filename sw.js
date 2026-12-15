@@ -1,6 +1,6 @@
 // ライブ会場でネットがなくても開けるように、画面一式を端末に残す。
 const CACHE = 'mydaw';
-const FILES = ['./', 'index.html', 'style.css', 'main.js', 'timing.js', 'backend.js', 'store.js', 'worklet.js', 'engine.wasm', 'icon.png'];
+const FILES = ['./', 'index.html', 'style.css', 'main.js', 'timing.js', 'backend.js', 'store.js', 'take.js', 'analyze.js', 'worklet.js', 'engine.wasm', 'icon.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', e => {
