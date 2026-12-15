@@ -34,13 +34,14 @@ aside{display:flex;flex-direction:column;min-height:0;border-right:1px solid var
 #songs li span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #songs li[aria-current=true]{background:#162430;box-shadow:inset 3px 0 0 var(--on),inset 10px 0 16px -8px var(--on)}
 #songs li[aria-current=true] span{color:var(--ink)!important}
+.head button{padding:0 8px}
 .foot{border-top:1px solid var(--line);border-bottom:0}
 .foot button{flex:1;padding:0 4px}
 #arrange{display:flex;flex-direction:column;min-height:0}
 .tools button{padding:0 9px}
 .tools output{font-family:"SF Mono",Menlo,Consolas,monospace;min-width:62px;text-align:right}
 .fill{flex:1}
-#lanes{flex:1;min-height:0;overflow:hidden auto;display:grid;grid-template:26px minmax(130px,1fr) minmax(196px,1.1fr) 136px / 216px minmax(0,1fr)}
+#lanes{flex:1;min-height:0;overflow:hidden auto;display:grid;grid-template:26px minmax(146px,1fr) minmax(218px,1.1fr) 146px / 216px minmax(0,1fr)}
 .corner,.track{grid-column:1;border-bottom:1px solid var(--line);border-right:1px solid var(--line);background:var(--panel)}
 .track{padding:8px 10px;display:flex;flex-direction:column;gap:6px;overflow:hidden;border-left:3px solid var(--c);--c:var(--oke)}
 .track strong{color:var(--c);text-shadow:0 0 10px color-mix(in srgb,var(--c) 60%,transparent)}
@@ -55,7 +56,7 @@ aside{display:flex;flex-direction:column;min-height:0;border-right:1px solid var
 .track strong{flex:1;font-weight:600}
 .track button{width:34px;height:32px;padding:0}
 .track button.w{width:auto;flex:1;font-size:12px}
-.track select{height:32px;font-size:13px;max-width:132px}
+.track select{height:32px;font-size:13px;max-width:112px}
 .track input[type=range]{flex:1;width:auto;height:26px;padding:0;background:none;border:0;accent-color:var(--c);touch-action:none}
 .track output{width:38px;text-align:right;font-family:"SF Mono",Menlo,Consolas,monospace;font-size:12px}
 .meter{height:8px;background:#131415;border:1px solid #000;position:relative}
