@@ -1,2 +1,62 @@
 <!DOCTYPE html>
-<html lang="ja"><head><meta charset="utf-8"><title>MyDAW</title><meta name="robots" content="noindex"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="0;url=ipad-test/?v=2"></head><body><a href="ipad-test/?v=2">出力テスト</a></body></html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>MyDAW</title>
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="group">
+    <button id="prev" title="前の曲（PageUp）"><svg viewBox="0 0 16 16"><path d="M3 3h2v10H3zM13 3v10L6 8z"/></svg><span>前の曲</span></button>
+    <button id="home" title="曲の先頭（Home）"><svg viewBox="0 0 16 16"><path d="M13 3v10L5 8z"/><path d="M3 3h1v10H3z"/></svg><span>先頭</span></button>
+    <button id="play" title="再生/停止（スペース）" aria-pressed="false"><svg viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z"/></svg><span>再生</span></button>
+    <button id="next" title="次の曲（PageDown）"><svg viewBox="0 0 16 16"><path d="M11 3h2v10h-2zM3 3v10l7-5z"/></svg><span>次の曲</span></button>
+  </div>
+  <div class="lcd"><div><b id="bars">1.1.000</b><small>小節.拍.ティック</small></div><div><b id="time">0:00.000</b><small>分:秒</small></div></div>
+  <div class="group">
+    <label>BPM<input id="bpm" type="text" inputmode="decimal" autocomplete="off"></label>
+    <button id="tap" title="曲に合わせて4回以上押す（T）"><span>タップ</span></button>
+    <label>拍子<select id="sig"><option>4/4</option><option>3/4</option><option>2/4</option><option>5/4</option><option>6/4</option><option>7/4</option><option>6/8</option><option>7/8</option><option>9/8</option><option>12/8</option></select></label>
+    <label>カウント<select id="count"><option value="0">なし</option><option value="1">1小節</option><option value="2">2小節</option></select></label>
+  </div>
+  <button id="device" aria-expanded="false" aria-controls="panel"><i id="lamp"></i><span id="devname">出力</span></button>
+</header>
+<div id="panel" hidden>
+  <label id="drvbox">ASIO<select id="driver"></select></label>
+  <label id="micbox">iPadの方式<select id="mic"><option value="1">本番（A/Bに分ける）</option><option value="0">Apple Musicと一緒</option></select></label>
+  <label>出し方<select id="mode"><option value="auto">自動</option><option value="1">左=オケ 右=クリック</option><option value="2">練習（全部まとめる）</option></select></label>
+  <button id="connect"><span>つなぎ直す</span></button>
+  <button data-tone="3" data-hz="440" aria-pressed="false"><span>テスト音 A</span></button>
+  <button data-tone="12" data-hz="880" aria-pressed="false"><span>テスト音 B</span></button>
+</div>
+<p id="msg" role="status"></p>
+<main>
+  <aside>
+    <div class="head"><h2>曲</h2><button id="add"><span>追加</span></button><input id="file" type="file" accept="audio/*,video/mp4,.mp3,.m4a,.wav,.mp4" multiple hidden></div>
+    <ol id="songs"></ol>
+    <div class="foot"><button id="up"><span>上へ</span></button><button id="down"><span>下へ</span></button><button id="del"><span>削除</span></button></div>
+  </aside>
+  <section id="arrange">
+    <div class="tools">
+      <span>1小節目</span><output id="off">0.000</output>
+      <button id="here" title="再生位置を1小節目にする"><span>再生位置に</span></button>
+      <button id="snap" title="近くの音の立ち上がりに合わせる"><span>立ち上がりに</span></button>
+      <button data-nudge="-5"><span>−5ms</span></button><button data-nudge="5"><span>+5ms</span></button>
+      <span class="fill"></span>
+      <button id="out" title="縮小"><span>−</span></button><button id="in" title="拡大"><span>＋</span></button>
+    </div>
+    <div id="lanes">
+      <div class="corner"></div>
+      <div class="track" data-track="oke"></div>
+      <div class="track" data-track="click"></div>
+      <div id="view"><canvas id="wave"></canvas><div id="cursor"></div></div>
+    </div>
+  </section>
+</main>
+<script type="module" src="main.js"></script>
+</body>
+</html>
