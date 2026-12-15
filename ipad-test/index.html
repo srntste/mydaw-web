@@ -32,7 +32,7 @@ button:disabled{opacity:.4;cursor:default}
 </head>
 <body>
 <header>
-  <h1>出力テスト</h1>
+  <h1>出力テスト（版2）</h1>
   <div class="lcd">
     <div>使える出力<b id="ch">--</b></div><div>使える入力<b id="in">--</b></div>
     <div>レート<b id="sr">--</b></div><div>エンジン<b id="st">--</b></div>
@@ -47,19 +47,21 @@ button:disabled{opacity:.4;cursor:default}
 <script>
 {
 const $=id=>document.getElementById(id);
+const VERSION='版2';
 const TESTS=[
- {n:'普通の再生',run:()=>tag(2,[0,1])},
- {n:'Web Audio（設定なし）',run:()=>web('playback',null)},
- {n:'左だけ',run:()=>web('playback',[0])},
- {n:'右だけ',run:()=>web('playback',[1])},
- {n:'3/4だけ（Web Audio）',run:()=>web('playback',[2,3])},
- {n:'3/4だけ（4chファイル）',run:()=>tag(4,[2,3])},
- {n:'入力を調べる（マイクを許可）',run:input,ans:[]},
- {n:'入力を開いたまま3/4だけ',run:()=>web('play-and-record',[2,3],true)},
- {n:'Apple Musicを流してから重ねる',run:()=>web('ambient',[0,1]),ans:['重なった','曲が止まる','音なし']}
+ {n:'Web Audio',run:()=>web('auto',null)},
+ {n:'普通の再生',run:()=>tag('auto',2,[0,1])},
+ {n:'消音対策あり',run:()=>web('playback',null)},
+ {n:'左だけ',run:()=>web('auto',[0])},
+ {n:'右だけ',run:()=>web('auto',[1])},
+ {n:'3/4だけ（Web Audio）',run:()=>web('auto',[2,3])},
+ {n:'3/4だけ（4chファイル）',run:()=>tag('auto',4,[2,3])},
+ {n:'Apple Musicを流してから重ねる',run:()=>web('ambient',[0,1]),ans:['重なった','曲が止まる','音なし']},
+ {n:'入力を調べる（マイクを許可）',run:input,ans:[],mic:true},
+ {n:'入力を開いたまま3/4だけ',run:()=>web('play-and-record',[2,3],true),mic:true}
 ];
 const ANS=['A','B','本体','音なし'];
-let ctx=null,timer=0,el=null,url='',mic=null,run=0;
+let ctx=null,nodes=[],timer=0,el=null,url='',mic=null,run=0;
 const lines=[],answers={};
 const log=s=>{lines.push(s);render()};
 const render=()=>{$('log').textContent=report()};
@@ -72,7 +74,8 @@ function stop(keepMic){
   run++;clearInterval(timer);timer=0;
   if(el){el.pause();el.removeAttribute('src');el.load();el=null}
   if(url){URL.revokeObjectURL(url);url=''}
-  if(ctx){ctx.onstatechange=null;ctx.close().catch(()=>{});ctx=null}
+  // エンジンは閉じずに使い回す（閉じると以後が無音になる不具合を避ける）
+  nodes.forEach(n=>n.disconnect());nodes=[];
   if(mic&&!keepMic){mic.getTracks().forEach(t=>t.stop());mic=null}
   document.querySelectorAll('[data-t]').forEach(b=>b.setAttribute('aria-pressed','false'));
 }
@@ -85,8 +88,8 @@ function wav(nch,on){
   for(let i=0;i<n;i++){const p=i%24000,e=p<14400?Math.min(1,p/240,(14400-p)/240):0,v=Math.sin(2*Math.PI*880*i/sr)*e*9000;on.forEach(c=>d.setInt16(h+(i*nch+c)*2,v,true))}
   return new Blob([d.buffer],{type:'audio/wav'});
 }
-async function tag(nch,on){
-  const s=session('playback');
+async function tag(type,nch,on){
+  const s=session(type);
   el=new Audio();el.loop=true;el.playsInline=true;url=URL.createObjectURL(wav(nch,on));el.src=url;
   const e=el,id=run;
   await e.play();
@@ -96,22 +99,22 @@ async function web(type,chs,withMic){
   const id=run;
   if(withMic){await openMic();if(id!==run)return}
   const s=session(type);
-  const c=ctx=new (window.AudioContext||window.webkitAudioContext)();
-  c.onstatechange=()=>show(c);
-  const wake=c.resume();
-  await Promise.race([wake,new Promise(r=>setTimeout(r,2000))]);
+  if(!ctx||ctx.state==='closed')ctx=new (window.AudioContext||window.webkitAudioContext)();
+  const c=ctx;c.onstatechange=()=>show(c);
+  if(c.state!=='running')await Promise.race([c.resume(),new Promise(r=>setTimeout(r,2000))]);
   if(id!==run)return;
   const d=c.destination,max=d.maxChannelCount;
   show(c);
-  const meter=c.createAnalyser();
+  const meter=c.createAnalyser(),sum=c.createGain();nodes.push(sum,meter);sum.connect(meter);
   let out=null;
   if(chs){
     if(chs.some(x=>x>=Math.max(2,max))){log(`  出力${max}chのため${chs.map(x=>x+1).join('/')}は使えません`);say(`この状態では出力が${max}chなので、3/4は鳴らせません。次へ進んでください。`);stop(withMic);return}
     let m='';
     // 3ch以上のときだけ出力の設定を変える（2chは触らない）
     if(max>2)try{d.channelCount=max;d.channelCountMode='explicit';d.channelInterpretation='discrete'}catch(e){m=e.message;log('  設定エラー '+m)}
-    out=c.createChannelMerger(max>2?d.channelCount:2);out.connect(d);
-  }
+    out=c.createChannelMerger(max>2?d.channelCount:2);out.connect(d);nodes.push(out);
+    chs.forEach(x=>sum.connect(out,0,x));
+  }else sum.connect(d);
   const click=type==='ambient';let next=c.currentTime+.1,beat=0;
   const tick=()=>{
     if(next<c.currentTime)next=c.currentTime+.05;
@@ -119,8 +122,7 @@ async function web(type,chs,withMic){
       const o=c.createOscillator(),g=c.createGain(),len=click?.04:.3;
       o.frequency.value=click?(beat%4?1000:1600):(chs&&chs[0]===0?440:880);
       g.gain.setValueAtTime(0,next);g.gain.linearRampToValueAtTime(.3,next+.004);g.gain.setValueAtTime(.3,next+len-.01);g.gain.linearRampToValueAtTime(0,next+len);
-      o.connect(g);g.connect(meter);
-      if(out)chs.forEach(x=>g.connect(out,0,x));else g.connect(d);
+      o.connect(g);g.connect(sum);
       o.start(next);o.stop(next+len+.02);o.onended=()=>g.disconnect();
       next+=.5;beat++;
     }
@@ -148,20 +150,20 @@ function show(c){$('ch').textContent=c.destination.maxChannelCount+'ch';$('sr').
 const say=t=>{$('msg').textContent=t};
 
 document.querySelectorAll('[data-t]').forEach(b=>b.onclick=async()=>{
-  const i=+b.dataset.t,again=b.getAttribute('aria-pressed')==='true',keep=i===6||i===7;
+  const i=+b.dataset.t,again=b.getAttribute('aria-pressed')==='true',keep=!!TESTS[i].mic;
   stop(keep);if(again)return;
   b.setAttribute('aria-pressed','true');log(`[${i+1}] ${TESTS[i].n}`);say('聞こえた場所を右のボタンで選んでください。');
   const id=run;
   try{await TESTS[i].run()}catch(e){if(id===run){log(`  エラー ${e.name}: ${e.message}`);say('この方法は使えませんでした。次へ進んでください。')}}
 });
 document.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>{
-  answers[b.dataset.a]=b.textContent;stop(b.dataset.a==='6');
+  answers[b.dataset.a]=b.textContent;stop();
   document.querySelectorAll(`[data-a="${b.dataset.a}"]`).forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
   render();
 });
 $('stop').onclick=()=>stop();
 $('copy').onclick=async()=>{
-  const t=report()+'\n'+navigator.userAgent;
+  const t=VERSION+'\n'+report()+'\n'+navigator.userAgent;
   try{await navigator.clipboard.writeText(t);$('copy').textContent='コピーしました'}catch(e){$('copy').textContent='下を長押ししてコピー'}
   setTimeout(()=>$('copy').textContent='結果をコピー',2500);
 };
