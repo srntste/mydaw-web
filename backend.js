@@ -2,7 +2,7 @@
 export const native = !!window.__TAURI__;
 const CHUNK = 1 << 17;
 /** エンジンに置ける音源の数と、status().data の中で入力の数が入る場所（crates/engine の TRACKS, STATUS） */
-export const TRACKS = 11, LAYOUT = 2, INPUTS = 2 + TRACKS + 1 + 8;
+export const TRACKS = 11, LAYOUT = 3, INPUTS = 2 + TRACKS + 1 + 8;
 const invoke = (...a) => window.__TAURI__.core.invoke(...a);
 
 export const drivers = () => native ? invoke('drivers') : Promise.resolve([]);
@@ -42,6 +42,7 @@ async function openNative({ driver }) {
     },
     seek: pos => send('seek', { pos }),
     tone: (mask, hz) => send('tone', { mask, hz }),
+    move: (which, start) => send('move_clip', { which, start }),
     async status() {
       const s = await invoke('status');
       if (!s) return { dead: '音声が止まりました' };
@@ -122,6 +123,7 @@ async function openWeb({ useMic }) {
     stop() { lock?.release(); lock = null; return send('stop'); },
     seek: pos => send('seek', pos),
     tone: (mask, hz) => send('tone', mask, hz),
+    move: (which, start) => send('move_clip', which, start),
     async status() {
       if (!dead && ctx.state !== 'running') dead = '音声が止まりました';
       if (!dead && Math.min(8, Math.max(2, ctx.destination.maxChannelCount)) !== channels) dead = '出力先が変わりました';
@@ -136,9 +138,11 @@ async function openWeb({ useMic }) {
 
 export const open = opts => native ? openNative(opts) : openWeb(opts);
 
-/** Windowsアプリ用: ミュージックフォルダのMyDAWにWAVを書く。書いた場所を返す。 */
-export async function saveFile(name, blob) {
-  const path = await invoke('save_begin', { name });
+/** Windowsアプリ用: 保存する場所と名前を選んでもらう。やめたらnull */
+export const pickSave = (name, dir) => invoke('pick_save', { name, dir: dir || null });
+/** Windowsアプリ用: 選んだ場所にWAVを書く */
+export async function saveFile(path, blob) {
+  await invoke('save_begin', { path });
   try { for (let i = 0; i < blob.size; i += 1 << 20) await invoke('save_chunk', new Uint8Array(await blob.slice(i, i + (1 << 20)).arrayBuffer())); }
   finally { await invoke('save_end'); }
   return path;

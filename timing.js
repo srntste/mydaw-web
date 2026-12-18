@@ -4,10 +4,27 @@ export const barSec = s => beatSec(s) * s.num;
 /** 再生を始める位置。カウントインの分だけ前に出す。 */
 export const startSec = s => Math.min(0, s.offset - s.countIn * barSec(s));
 
-export function barsText(s, sec) {
-  const per = Math.round(480 * 4 / s.den), ticks = Math.floor((sec - s.offset) / beatSec(s) * per + 1e-4);
-  const beat = Math.floor(ticks / per), bar = Math.floor(beat / s.num);
-  return `${bar + 1}.${beat - bar * s.num + 1}.${String(ticks - beat * per).padStart(3, '0')}`;
+/** テンポの区間。0番は曲そのものの設定、それ以降は途中の変化（s.changes、barは1から数えた小節番号） */
+export function segs(s) {
+  const out = [{ i: 0, bar: 0, start: s.offset, bpm: s.bpm, num: s.num, den: s.den }];
+  for (const c of [...(s.changes ?? [])].sort((a, b) => a.bar - b.bar)) {
+    const p = out.at(-1), bar = c.bar - 1;
+    if (bar > p.bar) out.push({ i: out.length, c, bar, start: p.start + (bar - p.bar) * barSec(p), bpm: c.bpm, num: c.num, den: c.den });
+  }
+  return out;
+}
+/** その時刻のテンポの区間 */
+export const segAt = (s, sec) => segs(s).reduce((k, x) => x.start <= sec + 1e-4 ? x : k); // 0.1msの余裕は、位置がサンプル単位に丸められる分
+/** b小節目（0から数える）の頭の時刻 */
+export const barTime = (s, b) => { const k = segs(s).reduce((k, x) => x.bar <= b ? x : k); return k.start + (b - k.bar) * barSec(k); };
+/** その時刻が何小節目か（0から数える、小数つき） */
+export const barAt = (s, sec) => { const k = segAt(s, sec); if (k.i) sec = Math.max(sec, k.start); return k.bar + (sec - k.start) / barSec(k); };
+
+export function barsText(s, sec, ticks = true) {
+  const k = segAt(s, sec); if (k.i) sec = Math.max(sec, k.start);
+  const per = Math.round(480 * 4 / k.den), n = Math.floor((sec - k.start) / beatSec(k) * per + 1e-4);
+  const beat = Math.floor(n / per), bar = Math.floor(beat / k.num);
+  return `${k.bar + bar + 1}.${beat - bar * k.num + 1}` + (ticks ? `.${String(n - beat * per).padStart(3, '0')}` : '');
 }
 export function timeText(sec) {
   const ms = Math.round(Math.abs(sec) * 1000);

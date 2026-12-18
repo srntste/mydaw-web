@@ -1,8 +1,8 @@
-import { native, ipad, drivers, open, saveFile, TRACKS, LAYOUT, INPUTS } from './backend.js';
+import { native, ipad, drivers, open, saveFile, pickSave, TRACKS, LAYOUT, INPUTS } from './backend.js';
 import * as store from './store.js';
 import { Recorder, mixWav, channelWav, chans, loudest as takePeak } from './take.js';
 import { reduce } from './analyze.js';
-import { beatSec, barSec, startSec, barsText, timeText, parseBpm, tapper, findOnset } from './timing.js';
+import { beatSec, barSec, startSec, barsText, timeText, parseBpm, tapper, findOnset, segs, segAt, barTime, barAt } from './timing.js';
 
 const $ = id => document.getElementById(id);
 const cfg = store.settings({ driver: '', mic: '1', loop: '0', routes: {}, rate: 48000, sound: 0, selected: '', oke: { db: 0, mute: false }, click: { db: -6, mute: false }, drum: { db: 0, mute: false } });
@@ -25,7 +25,7 @@ let view = { start: 0, span: 10 };     // 波形の表示範囲（秒）
 let dirty = true;
 
 const say = (t = '', bad = false) => { $('msg').textContent = t; $('msg').className = bad ? 'bad' : ''; };
-const guard = f => async (...a) => { try { await f(...a); } catch (e) { console.error(e); say(e?.message || String(e), true); } };
+const guard = f => async (...a) => { try { return await f(...a); } catch (e) { console.error(e); say(e?.message || String(e), true); } };
 
 /* ---------- 音の出口 ---------- */
 const outs = () => Math.min(8, out?.channels ?? 4);
@@ -43,6 +43,7 @@ const routeName = () => ipad && cfg.mic === '0' ? 'music' : outs() >= 4 ? 'ab' :
 const to = l => (l.t ? l.t.to?.[routeName()] : route()[l.key]) ?? route().oke;
 const setTo = (l, v) => { if (l.t) (l.t.to ??= {})[routeName()] = v; else route()[l.key] = v; keepLane(l); };
 const lv = l => l.t ? (l.t.lv ??= {})[routeName()] ??= [0, 0, 0, 0] : route().lv[l.key] ??= [0, 0, 0, 0];
+const solo = new Set(); // ソロにしているトラック。クリックは対象外
 const muted = l => l.t ? !!l.t.mute : l.key === 'loop' ? !!take?.loopMute : cfg[l.key].mute;
 function setMute(l, v) { if (l.t) l.t.mute = v; else if (l.key === 'loop') { if (take) { take.loopMute = v; store.saveTake(take).catch(e => say(e.message, true)); } } else cfg[l.key].mute = v; keepLane(l); }
 /** 足したトラックの設定は曲と一緒に残す。スライダーを動かしている間は書き込みをまとめる */
@@ -65,9 +66,10 @@ function push() {
   if (!out) return;
   const vol = Array(TRACKS + 1).fill(0), m = Array((TRACKS + 1) * 16).fill(0);
   // 録音中は、前に録った音を鳴らさない
-  for (const l of lanes()) { vol[l.slot] = muted(l) || (rec && (l.key === 'drum' || l.key === 'loop')) ? 0 : 1; m.splice(l.slot * 16, 16, ...matrix(l)); }
-  const p = [LAYOUT, cfg.sound, cur?.countIn ?? 0, cur ? 1 : 0, ...vol, ...m];
-  if (cur) { p.push(cur.offset * out.rate, beatSec(cur) * out.rate, cur.num); }
+  for (const l of lanes()) { vol[l.slot] = muted(l) || (rec && (l.key === 'drum' || l.key === 'loop')) || (solo.size && l.key !== 'click' && !solo.has(l.key)) ? 0 : 1; m.splice(l.slot * 16, 16, ...matrix(l)); }
+  const list = cur ? segs(cur) : [], c = cur?.cycle?.on ? [cur.cycle.a * out.rate, cur.cycle.b * out.rate] : [0, 0];
+  const p = [LAYOUT, cfg.sound, cur?.countIn ?? 0, list.length, cur?.sub ?? 1, ...c, ...vol, ...m];
+  for (const k of list) p.push(k.start * out.rate, beatSec(k) * out.rate, k.num);
   out.set(p);
 }
 
@@ -170,7 +172,7 @@ async function sendTake() { const id = loadId, [d, l] = [drum, loop]; await put(
 async function openTake(t, rate) {
   const one = async part => {
     if (!t || !chans(t, part).length) return null;
-    try { return { ...toClip(await decode('録音', await (await mixWav(t, part)).arrayBuffer(), rate)), start: t.start }; }
+    try { return { ...toClip(await decode('録音', await (await mixWav(t, part)).arrayBuffer(), rate)), start: t.start + (t.shift ?? 0) / 1000 }; }
     catch (e) { console.error(e); return null; }
   };
   return [await one('drum'), await one('loop')];
@@ -213,9 +215,9 @@ const detect = guard(async song => {
   say(`「${song.name}」のテンポを解析しています`);
   const r = await new Promise((ok, ng) => { worker.onmessage = e => ok(e.data); worker.onerror = () => ng(new Error('テンポを解析できませんでした。手入力にしてください。')); worker.postMessage({ x, rate, perBar: song.num }, [x.buffer]); }).finally(() => worker.terminate());
   if (!song.auto || !songs.includes(song)) return;
-  if (!r.result) { await edit({ auto: false }, song); say(`「${song.name}」はテンポを判定できませんでした。手入力で合わせてください。`); return; }
+  if (!r.result) { await edit({ auto: false }, song, false); say(`「${song.name}」はテンポを判定できませんでした。手入力で合わせてください。`); return; }
   const { bpm, offset, steady } = r.result;
-  await edit({ bpm, offset: Math.round(offset * 1e5) / 1e5, shift: 0 }, song);
+  await edit({ bpm, offset: Math.round(offset * 1e5) / 1e5, shift: 0 }, song, false);
   if (steady < .6) say(`自動: ${bpm} BPM。テンポが揺れる曲のようなので、クリックがずれるかもしれません。`, true);
   else say(`自動: ${bpm} BPM。違うときは「÷2」「×2」「1拍ずらす」で直せます。`);
 });
@@ -288,8 +290,8 @@ const dropTrack = async t => {
 /** 音源の頭を再生位置に置く。もう一度押すと曲の頭に戻す */
 const placeTrack = guard(async t => {
   if (playing || loading) { say('止めてから動かしてください。'); return; }
-  t.start = t.start ? 0 : Math.round(pos * 1e5) / 1e5; const at = pos;
-  await store.save([cur]); showTracks(); await sendExtra(t.slot, t); push(); clampView(); seek(at);
+  const before = snap(cur); t.start = t.start ? 0 : Math.round(pos * 1e5) / 1e5; remember(cur, before);
+  out?.move(t.slot, Math.round(t.start * out.rate)); await store.save([cur]); showTracks(); push(); clampView(); dirty = true;
 });
 
 function showSong() {
@@ -298,19 +300,90 @@ function showSong() {
   const auto = !!cur?.auto; $('auto').setAttribute('aria-pressed', String(on && auto)); $('manual').setAttribute('aria-pressed', String(on && !auto));
   document.querySelector('.only-auto').hidden = !auto; document.querySelector('.only-manual').hidden = auto;
   document.querySelectorAll('[data-nudge]').forEach(b => b.disabled = !on);
-  $('bpm').value = on ? cur.bpm : ''; $('off').textContent = on ? cur.offset.toFixed(3) : '-';
-  if (on) { $('sig').value = `${cur.num}/${cur.den}`; $('count').value = cur.countIn; }
+  for (const id of ['sub', 'change', 'cycle', 'mark', 'marks']) $(id).disabled = !on;
+  $('off').textContent = on ? cur.offset.toFixed(3) : '-';
+  if (on) { $('count').value = cur.countIn; $('sub').value = cur.sub ?? 1; }
+  $('cycle').setAttribute('aria-pressed', String(!!cur?.cycle?.on));
+  $('marks').replaceChildren(new Option('マーカー', ''), ...(cur?.markers ?? []).map((m, i) => new Option(`${i + 1} ${m.name}（${barsText(cur, m.t, false).split('.')[0]}小節）`, i)));
+  tempoKey = ''; showTempo();
 }
-const edit = guard(async (change, song = cur) => {
+/* 取り消し。曲の設定（テンポ、1小節目、マーカー、トラックの位置など）だけを戻す。削除は「本当に？」で防ぐ */
+const UNDO = ['bpm', 'num', 'den', 'offset', 'shift', 'countIn', 'auto', 'autoRes', 'manual', 'changes', 'markers', 'sub', 'cycle'];
+const snap = s => JSON.stringify([UNDO.map(k => s[k] ?? null), (s.tracks ?? []).map(t => [t.id, t.start])]);
+const undos = [], redos = [];
+function remember(song, before) { if (snap(song) === before) return; undos.push({ song, before }); if (undos.length > 200) undos.shift(); redos.length = 0; showUndo(); }
+const showUndo = () => { $('undo').disabled = !undos.length; $('redo').disabled = !redos.length; };
+const undo = guard(async back => {
+  const [from, to] = back ? [undos, redos] : [redos, undos], u = from.pop(); if (!u) return;
+  const { song } = u, [vals, starts] = JSON.parse(u.before);
+  to.push({ song, before: snap(song) });
+  UNDO.forEach((k, i) => { if (vals[i] === null) delete song[k]; else song[k] = vals[i]; });
+  for (const [id, start] of starts) { const t = song.tracks?.find(x => x.id === id); if (t) t.start = start; }
+  showUndo(); await store.save([song]);
+  if (song !== cur) { await select(song); return; }
+  for (const t of song.tracks ?? []) out?.move(t.slot, Math.round(t.start * out.rate));
+  showSong(); list(); showTracks(); push(); dirty = true; say(back ? '取り消しました' : 'やり直しました');
+});
+
+const edit = guard(async (change, song = cur, undoable = true) => {
   if (!song) return;
+  const before = snap(song);
   const here = song === cur, atStart = here && !playing && Math.abs(pos - startSec(song)) < 1e-3;
   Object.assign(song, change);
   // 自動と手入力の値は別々に覚えておき、切り替えても消えないようにする
   song[song.auto ? 'autoRes' : 'manual'] = { bpm: song.bpm, offset: song.offset, shift: song.shift ?? 0 };
+  if (undoable) remember(song, before);
   list(); if (here) { showSong(); push(); dirty = true; if (atStart) seek(startSec(song)); }
   await store.save([song]);
 });
 const byHand = change => edit({ auto: false, ...change }); // 自分で数字を入れたら手入力に切り替える
+
+/* ---------- 途中のテンポ変化 ---------- */
+/** BPMと拍子の欄は、再生位置の区間の値を出す。そこを書き換えるとその区間が変わる */
+let tempoKey = '';
+function showTempo() {
+  const k = cur && segAt(cur, pos), key = k ? `${cur.id}|${k.i}|${k.bpm}|${k.num}/${k.den}|${Math.abs(k.start - pos) < 1e-3}` : '';
+  if (key === tempoKey) return; tempoKey = key;
+  if (document.activeElement !== $('bpm')) $('bpm').value = k ? k.bpm : '';
+  if (k) $('sig').value = `${k.num}/${k.den}`;
+  const here = k?.i > 0 && Math.abs(k.start - pos) < 1e-3;
+  $('change').querySelector('span').textContent = here ? '変化を消す' : 'ここで変える';
+  $('tempolabel').textContent = k?.i ? `${k.bar + 1}小節目から` : '';
+}
+/** 再生位置の区間を書き換える。0番は曲そのものの設定 */
+function tempo(change) {
+  const k = segAt(cur, pos);
+  if (!k.i) return byHand(change);
+  return edit({ changes: cur.changes.map(c => c === k.c ? { ...c, ...change } : c) });
+}
+$('change').onclick = () => {
+  if (playing) { say('止めてから押してください。'); return; }
+  const k = segAt(cur, pos);
+  if (k.i && Math.abs(k.start - pos) < 1e-3) { edit({ changes: cur.changes.filter(c => c !== k.c) }); say(`${k.bar + 1}小節目の変化を消しました。`); return; }
+  const b = Math.round(barAt(cur, pos));
+  if (b < 1) { say('2小節目より後に再生位置を置いてから押してください。'); return; }
+  const have = segs(cur).find(x => x.bar === b);
+  if (!have) edit({ changes: [...cur.changes ?? [], { bar: b + 1, bpm: k.bpm, num: k.num, den: k.den }] });
+  seek(barTime(cur, b)); say(`${b + 1}小節目から変えます。BPMと拍子を入れてください。`);
+};
+
+/* ---------- マーカーとサイクル ---------- */
+const markAt = () => (cur?.markers ?? []).findIndex(m => Math.abs(m.t - pos) < 1e-3);
+$('mark').onclick = () => {
+  const t = barTime(cur, Math.max(0, Math.round(barAt(cur, pos)))), name = prompt('マーカーの名前', `マーカー${(cur.markers?.length ?? 0) + 1}`);
+  if (name === null) return;
+  edit({ markers: [...(cur.markers ?? []).filter(m => Math.abs(m.t - t) > 1e-3), { t, name: name.trim() || 'マーカー' }].sort((a, b) => a.t - b.t) }); seek(t);
+};
+$('unmark').onclick = () => { const i = markAt(); if (i >= 0) edit({ markers: cur.markers.filter((_, n) => n !== i) }); };
+const jump = i => { const m = cur?.markers?.[i]; if (m && !rec) seek(m.t); };
+$('marks').onchange = () => { jump(+$('marks').value); $('marks').value = ''; $('marks').blur(); };
+/** サイクルの範囲がなければ、再生位置の小節から4小節にする */
+const cycle = guard(async () => {
+  if (!cur) return;
+  if (!cur.cycle) { const b = Math.max(0, Math.floor(barAt(cur, pos) + 1e-6)); cur.cycle = { a: barTime(cur, b), b: barTime(cur, b + 4), on: false }; say('範囲は、上の小節番号の帯をドラッグして決められます。'); }
+  cur.cycle.on = !cur.cycle.on; $('cycle').setAttribute('aria-pressed', String(cur.cycle.on)); push(); dirty = true; await store.save([cur]);
+});
+$('cycle').onclick = cycle;
 
 /* ---------- 再生 ---------- */
 function showPlay() {
@@ -448,22 +521,28 @@ function draw() {
   g.fillStyle = '#0b0d12'; g.fillRect(0, 0, w, h);
   g.fillStyle = '#12151d'; g.fillRect(0, 0, w, RULER);
   if (cur) {
-    const bar = barSec(cur), beat = beatSec(cur), by = [1, 2, 4, 8, 16, 32, 64, 128].find(n => n * bar * px >= 48) || 256;
-    const lines = (unit, color, from) => { g.fillStyle = color; for (let i = Math.max(from, Math.floor((view.start - cur.offset) / unit)); ; i++) { const x = X(cur.offset + i * unit); if (x > w) break; if (x >= 0) g.fillRect(Math.round(x), RULER, 1, h - RULER); } };
-    if (beat * px >= 14) lines(beat, '#161b26', -1e6);
-    lines(bar * by, '#283044', -1e6);
+    const list = segs(cur), t1 = view.start + view.span, sub = cur.sub ?? 1, end = length();
+    const by = [1, 2, 4, 8, 16, 32, 64, 128].find(n => n * barSec(segAt(cur, view.start + view.span / 2)) * px >= 48) || 256;
     g.font = '11px "SF Mono",Menlo,Consolas,monospace'; g.textBaseline = 'middle';
-    for (let i = Math.floor((view.start - cur.offset) / bar / by) * by; ; i += by) {
-      const x = X(cur.offset + i * bar); if (x > w) break;
-      g.fillStyle = '#4a546c'; g.fillRect(Math.round(x), 14, 1, RULER - 14); g.fillStyle = '#a9b3c9'; g.fillText(i + 1, x + 4, 12);
+    if (cur.cycle) { const a = X(cur.cycle.a), b = X(cur.cycle.b); g.fillStyle = cur.cycle.on ? 'rgba(61,255,162,.3)' : 'rgba(146,155,176,.18)'; g.fillRect(a, 0, b - a, RULER); if (cur.cycle.on) { g.fillStyle = 'rgba(61,255,162,.05)'; g.fillRect(a, RULER, b - a, h - RULER); } }
+    list.forEach((k, i) => {
+      // 区間ごとに、拍の線とクリックの位置を描く。細かすぎるときは小節だけ
+      const beat = beatSec(k), unit = beat / sub, stop = Math.min(t1, list[i + 1]?.start ?? Infinity);
+      const every = unit * px >= 4 ? 1 : beat * px >= 4 ? sub : k.num * sub * by, first = i ? 0 : -cur.countIn * k.num * sub;
+      if (beat * px >= 14) { g.fillStyle = '#161b26'; for (let j = Math.max(i ? 0 : -1e9, Math.floor((view.start - k.start) / beat)); ; j++) { const t = k.start + j * beat; if (t > stop) break; g.fillRect(Math.round(X(t)), RULER, 1, h - RULER); } }
+      for (let j = Math.max(first, Math.floor((view.start - k.start) / unit / every) * every); ; j += every) {
+        const t = k.start + j * unit, x = X(t); if (t >= stop || t > end) break;
+        const lv = ((j % (k.num * sub)) + k.num * sub) % (k.num * sub) === 0 ? 0 : j % sub === 0 ? 1 : 2;
+        g.fillStyle = ['#c2ff3d', '#6d8f2c', '#4a5f22'][lv]; g.fillRect(Math.round(x), clickTop + [30, 46, 54][lv], Math.min(3, Math.max(1, unit * px / 4)), [64, 32, 16][lv]);
+      }
+      if (i) { const x = X(k.start); g.fillStyle = '#ffb454'; g.fillRect(Math.round(x), RULER, 1, h - RULER); g.fillText(`♩=${k.bpm} ${k.num}/${k.den}`, x + 4, clickTop + 12); }
+    });
+    for (let b = Math.floor(barAt(cur, view.start) / by) * by; ; b += by) {
+      const x = X(barTime(cur, b)); if (x > w) break;
+      g.fillStyle = '#283044'; g.fillRect(Math.round(x), RULER, 1, h - RULER);
+      g.fillStyle = '#4a546c'; g.fillRect(Math.round(x), 14, 1, RULER - 14); g.fillStyle = '#a9b3c9'; g.fillText(b + 1, x + 4, 12);
     }
-    // クリックの位置。細かすぎるときは小節だけ描く
-    const from = -cur.countIn * cur.num, end = length(), every = beat * px >= 4 ? 1 : cur.num * by;
-    for (let i = Math.max(from, Math.floor((view.start - cur.offset) / beat / every) * every); ; i += every) {
-      const t = cur.offset + i * beat, x = X(t); if (x > w || t > end) break;
-      const one = ((i % cur.num) + cur.num) % cur.num === 0;
-      g.fillStyle = one ? '#c2ff3d' : '#6d8f2c'; g.fillRect(Math.round(x), clickTop + (one ? 30 : 46), Math.min(3, Math.max(1, beat * px / 4)), one ? 64 : 32);
-    }
+    for (const m of cur.markers ?? []) { const x = X(m.t); if (x < -200 || x > w) continue; g.fillStyle = '#ff4da6'; g.fillRect(Math.round(x), 0, 2, h); const tw = g.measureText(m.name).width + 8; g.fillRect(x, RULER - 13, tw, 13); g.fillStyle = '#0b0d12'; g.fillText(m.name, x + 4, RULER - 6); }
   }
   const wave = (name, { pcm, peaks }, start, rate, back, front) => {
     const [y, high] = lane(name), top = y + 6, half = (high - 12) / 2, mid = top + half, a = Math.max(0, X(start)), b = Math.min(w, X(start + peaks.length * 128 / rate));
@@ -490,18 +569,24 @@ function draw() {
   g.fillStyle = '#262c3b'; for (const l of lanes()) if (els[l.key]) g.fillRect(0, lane(l.key)[0] - 1, w, 1);
 }
 function frame() {
-  const t = playing ? pos + Math.min(.2, (performance.now() - posAt) / 1000) : pos;
+  let t = playing ? pos + Math.min(.2, (performance.now() - posAt) / 1000) : pos;
+  // サイクル中は、範囲の終わりを越えた分を頭に回して表示する
+  const c = cur?.cycle; if (playing && !rec && c?.on && pos < c.b && t >= c.b) t = c.a + (t - c.b);
   // 拡大中は再生位置に合わせてページをめくる
   if (playing && !touches.size && (t > view.start + view.span || t < view.start)) { view.start = t - view.span * .05; clampView(); }
   draw();
   $('cursor').style.transform = `translateX(${Math.round((t - view.start) / view.span * canvas.clientWidth)}px)`;
   $('bars').textContent = cur ? barsText(cur, t) : '-.-.---'; $('time').textContent = timeText(t);
+  if (!playing) showTempo();
+  $('unmark').disabled = markAt() < 0;
+  if (!$('stage').hidden) showStage(t);
   requestAnimationFrame(frame);
 }
 
 const touches = new Map(); let drag = null;
 const box = $('view'), at = e => (e.clientX - box.getBoundingClientRect().left) / box.clientWidth;
-box.onpointerdown = e => { if (e.button) return; try { box.setPointerCapture(e.pointerId); } catch {} touches.set(e.pointerId, at(e)); drag = { x: at(e), start: view.start, moved: touches.size > 1 }; };
+const ruler = e => e.clientY - box.getBoundingClientRect().top < RULER;
+box.onpointerdown = e => { if (e.button) return; try { box.setPointerCapture(e.pointerId); } catch {} touches.set(e.pointerId, at(e)); drag = { x: at(e), start: view.start, moved: touches.size > 1, cycle: cur && !rec && ruler(e) && touches.size === 1 }; };
 box.onpointermove = e => {
   if (!touches.has(e.pointerId)) return;
   const before = [...touches.values()]; touches.set(e.pointerId, at(e)); const now = [...touches.values()];
@@ -511,11 +596,16 @@ box.onpointermove = e => {
     drag.moved = true;
   } else if (now.length === 1) {
     if (Math.abs(at(e) - drag.x) * box.clientWidth > 8) drag.moved = true;
-    if (drag.moved) { view.start -= (now[0] - before[0]) * view.span; clampView(); }
+    if (drag.moved && drag.cycle) {
+      // 小節の線に合わせて、最低1小節
+      let [a, b] = [drag.x, at(e)].map(x => Math.round(barAt(cur, view.start + x * view.span))).sort((p, q) => p - q); if (a === b) b++;
+      cur.cycle = { a: barTime(cur, a), b: barTime(cur, b), on: true }; dirty = true;
+    } else if (drag.moved) { view.start -= (now[0] - before[0]) * view.span; clampView(); }
   }
 };
 box.onpointerup = box.onpointercancel = e => {
   const had = touches.delete(e.pointerId);
+  if (had && drag.cycle && drag.moved) { $('cycle').setAttribute('aria-pressed', 'true'); push(); store.save([cur]).catch(err => say(err.message, true)); say(`サイクル: ${barsText(cur, cur.cycle.a, false).split('.')[0]}〜${barsText(cur, cur.cycle.b - 1e-3, false).split('.')[0]}小節`); return; }
   if (had && e.type === 'pointerup' && !drag.moved && cur && !rec) seek(Math.max(Math.min(0, startSec(cur)), Math.min(length(), view.start + at(e) * view.span)));
 };
 box.addEventListener('wheel', e => {
@@ -527,14 +617,16 @@ box.addEventListener('wheel', e => {
 function buildTrack(l) {
   const name = l.key, el = els[name] = Object.assign(document.createElement('div'), { className: 'track' });
   el.dataset.track = l.t ? 'extra' : name; if (l.color) el.style.setProperty('--c', l.color);
-  el.innerHTML = `<div class="r"><strong></strong>${name === 'click' ? '<select aria-label="音色"><option value="0">電子音</option><option value="1">木</option><option value="2">チッ</option></select>' : name === 'drum' ? '<select id="take" aria-label="録音"></select>' : ''}<button data-k="mute" title="ミュート">M</button></div>
-    ${[0, 1].map(n => `<div class="r"><button data-route="${n}"></button><input type="range" min="-60" max="${name === 'click' ? 18 : 12}" step="0.5"><output></output></div>`).join('')}${l.t ? '<div class="r"><div class="meter"><i></i><s></s></div><button class="s" data-k="place"></button><button class="s" data-k="del">削除</button></div>' : '<div class="meter"><i></i><s></s></div>'}${name === 'drum' ? '<div class="r"><button class="w x" id="save" title="曲やクリックを入れず、ドラムだけを1つのWAVで保存する">ドラムだけ保存</button><button class="w" id="split" title="マイクごとに分けたWAVで保存する">マイク別</button><button class="w" id="deltake">削除</button></div><div class="r" id="inputs"></div>' : ''}`;
+  el.innerHTML = `<div class="r"><strong></strong>${name === 'click' ? '<select aria-label="音色"><option value="0">電子音</option><option value="1">木</option><option value="2">チッ</option></select>' : name === 'drum' ? '<select id="take" aria-label="録音"></select>' : ''}${name === 'click' ? '' : '<button data-k="solo" title="ソロ（このトラックだけ鳴らす）">S</button>'}<button data-k="mute" title="ミュート">M</button></div>
+    ${[0, 1].map(n => `<div class="r"><button data-route="${n}"></button><input type="range" min="-60" max="${name === 'click' ? 18 : 12}" step="0.5"><output></output></div>`).join('')}${l.t ? '<div class="r"><div class="meter"><i></i><s></s></div><button class="s" data-k="place"></button><button class="s" data-k="del">削除</button></div>' : '<div class="meter"><i></i><s></s></div>'}${name === 'drum' ? '<div class="r"><button class="w x" id="save" title="曲やクリックを入れず、ドラムだけを1つのWAVで保存する">ドラムだけ保存</button><button class="w" id="split" title="マイクごとに分けたWAVで保存する">マイク別</button><button class="w" id="deltake">削除</button></div><div class="r"><span class="lab" title="録音が遅れて聞こえるときは−へ">ずれ</span><input type="range" id="tshift" min="-100" max="100" step="1" aria-label="録音のずれ（ミリ秒）"><output id="tshiftv"></output></div><div class="r" id="inputs"></div>' : ''}`;
   const title = el.querySelector('strong'); title.textContent = title.title = l.name;
   const mute = el.querySelector('[data-k=mute]'), show = () => mute.setAttribute('aria-pressed', String(muted(l)));
-  el.querySelectorAll('input').forEach((range, n) => {
+  el.querySelectorAll('input:not(#tshift)').forEach((range, n) => {
     const put = db => { lv(l)[n] = db; range.value = db; range.nextElementSibling.textContent = dbText(db); keepLane(l); push(); };
     range.oninput = () => put(+range.value); range.ondblclick = () => put(LEVEL[name] ?? 0);
   });
+  const so = el.querySelector('[data-k=solo]');
+  if (so) { so.setAttribute('aria-pressed', String(solo.has(name))); so.onclick = () => { if (solo.has(name)) solo.delete(name); else solo.add(name); for (const k in els) els[k].querySelector('[data-k=solo]')?.setAttribute('aria-pressed', String(solo.has(k))); push(); }; }
   mute.onclick = () => { if (name === 'loop' && rec) return; setMute(l, !muted(l)); show(); push(); };
   el.querySelectorAll('[data-route]').forEach(b => b.onclick = () => flip(l, b.mask));
   if (l.t) {
@@ -549,8 +641,8 @@ function buildTrack(l) {
 /** トラックの並びを作り直す。元からある3本はそのまま使い、足した分だけ入れ替える */
 function showTracks() {
   const list = lanes(), box = $('lanes');
-  for (const key in els) if (!(key in cfg) || key === 'loop') { els[key].remove(); delete els[key]; delete hold[key]; }
-  box.style.gridTemplateRows = ['26px', ...list.map(l => l.t ? '158px' : { oke: 'minmax(146px,1fr)', loop: '130px', drum: 'minmax(218px,1.1fr)', click: '146px' }[l.key])].join(' ');
+  for (const key in els) if (!(key in cfg) || key === 'loop') { els[key].remove(); delete els[key]; delete hold[key]; solo.delete(key); }
+  box.style.gridTemplateRows = ['26px', ...list.map(l => l.t ? '158px' : { oke: 'minmax(146px,1fr)', loop: '130px', drum: 'minmax(250px,1.1fr)', click: '146px' }[l.key])].join(' ');
   let prev = box.querySelector('.corner');
   list.forEach((l, i) => { const e = els[l.key] ?? buildTrack(l); e.style.gridRow = i + 2; if (prev.nextElementSibling !== e) prev.after(e); prev = e; });
   $('view').style.gridRow = `1 / ${list.length + 2}`;
@@ -558,6 +650,25 @@ function showTracks() {
 }
 showTracks();
 $('play').onclick = toggle; $('rec').onclick = record;
+$('undo').onclick = () => undo(true); $('redo').onclick = () => undo(false);
+
+/* ---------- ステージ表示（本番用の大きな画面） ---------- */
+function stage(on) { $('stage').hidden = !on; $('stagebtn').setAttribute('aria-pressed', String(on)); stageKey = ''; }
+let stageKey = '';
+function showStage(t) {
+  const k = cur && segAt(cur, t), [bar, beat] = cur ? barsText(cur, t, false).split('.').map(Number) : [0, 0], m = cur?.markers?.filter(x => x.t <= t + 1e-3).at(-1);
+  $('s-bars').textContent = cur ? `${bar}.${beat}` : '-';
+  const key = [cur?.id, cur?.name, k?.num, beat, playing, !!rec, k?.bpm, m?.name, songs.indexOf(cur)].join('|');
+  if (key === stageKey) return; stageKey = key;
+  const next = songs[songs.indexOf(cur) + 1];
+  $('s-song').textContent = cur?.name ?? '曲がありません'; $('s-next').textContent = next ? `次: ${next.name}` : '';
+  $('s-info').textContent = cur ? [`♩=${k.bpm}`, `${k.num}/${k.den}`, m?.name].filter(Boolean).join('   ') : '';
+  const lamps = $('s-beats'); if (lamps.childElementCount !== (k?.num ?? 0)) lamps.replaceChildren(...Array.from({ length: k?.num ?? 0 }, () => document.createElement('i')));
+  [...lamps.children].forEach((e, i) => e.className = playing && i === beat - 1 ? (i ? 'on' : 'one') : '');
+  $('s-play').textContent = playing ? '停止' : '再生'; $('s-rec').textContent = rec ? '録音中' : '録音'; $('s-rec').setAttribute('aria-pressed', String(!!rec));
+}
+$('stagebtn').onclick = () => stage($('stage').hidden);
+$('s-close').onclick = () => stage(false); $('s-play').onclick = toggle; $('s-rec').onclick = record; $('s-prev').onclick = () => step(-1); $('s-nextb').onclick = () => step(1);
 
 /** 2回押すと実行する（消す操作用） */
 function twice(button, run) {
@@ -569,9 +680,20 @@ function showTakes() {
   $('take').replaceChildren(...takes.map(t => new Option(`録音${t.no}（${timeText(t.frames / t.rate).split('.')[0]}）`, t.id)));
   if (!takes.length) $('take').append(new Option('録音なし', ''));
   $('take').value = take?.id ?? '';
-  for (const id of ['take', 'save', 'split', 'deltake']) $(id).disabled = !take;
+  for (const id of ['take', 'save', 'split', 'deltake', 'tshift']) $(id).disabled = !take;
+  showShift();
   if (take && chans(take).length < 2) $('split').disabled = true;
 }
+/** 録音のずれ（ミリ秒）。ドラムと一緒に録ったミュージックも同じだけ動かす */
+const showShift = () => { const v = take?.shift ?? 0; $('tshift').value = v; $('tshiftv').textContent = (v > 0 ? '+' : '') + v + 'ms'; };
+let shiftTimer = 0;
+function setShift(v) {
+  if (!take || rec) return;
+  take.shift = v; showShift();
+  for (const [slot, c] of [[1, drum], [2, loop]]) if (c) { c.start = take.start + v / 1000; out?.move(slot, Math.round(c.start * out.rate)); }
+  dirty = true; const t = take; clearTimeout(shiftTimer); shiftTimer = setTimeout(() => store.saveTake(t).catch(e => say(e.message, true)), 300);
+}
+$('tshift').oninput = () => setShift(+$('tshift').value); $('tshift').ondblclick = () => setShift(0);
 $('take').onchange = guard(async () => {
   if (playing || loading) { showTakes(); say('止めてから録音を選んでください。'); return; }
   await useTake(takes.find(t => t.id === $('take').value)); $('take').blur();
@@ -581,32 +703,57 @@ twice($('deltake'), async () => {
   await store.removeTake(take.id); takes.splice(takes.indexOf(take), 1); await useTake(takes.at(-1) || null);
 });
 let ready = null; // 書き出しの準備ができたファイル
+/** 録音を始めた日時。あとで動画と合わせやすいように、ファイル名に入れる */
+const stamp = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`; };
+/** ドラムを保存する。保存できたらtrue */
 const exportTake = split => guard(async () => {
-  if (playing || loading || !take) { say('止めてから保存してください。'); return; }
-  const key = take.id + split, base = `${cur.name}_ドラム${take.no}`;
+  if (playing || loading || !take) { say('止めてから保存してください。'); return false; }
+  let key = take.id + split, base = `${cur.name}_ドラム${take.no}_${stamp(take.date)}`;
+  if (native) {
+    // Windowsでは、保存する場所と名前を選んでもらう
+    const path = await pickSave(base, cfg.saveDir);
+    if (!path) { say('保存をやめました。'); return false; }
+    cfg.saveDir = path.replace(/[\\/][^\\/]*$/, ''); store.saveSettings(cfg); base = path.replace(/\.wav$/i, ''); key += path;
+  }
   if (ready?.key !== key) {
     say('ドラムを保存しています');
     const list = split ? await Promise.all(chans(take).map(async c => [`${base}_入力${c + 1}`, await channelWav(take, c)])) : [[base, await mixWav(take)]];
+    if (native) for (const f of list) f[0] += '.wav';
     ready = { key, list };
   }
   const { list } = ready;
-  if (native) { const paths = []; for (const [n, b] of list) paths.push(await saveFile(n, b)); ready = null; say(`保存しました: ${paths.join('、')}`); return; }
+  if (native) { for (const [n, b] of list) await saveFile(n, b); ready = null; say(`保存しました: ${list.map(f => f[0]).join('、')}`); return true; }
   const files = list.map(([n, b]) => new File([b], n.replace(/[\\/:*?"<>|]/g, '_') + '.wav', { type: 'audio/wav' }));
   if (navigator.canShare?.({ files })) {
     try { await navigator.share({ files }); say('保存しました。'); }
-    catch (e) { if (e.name === 'NotAllowedError') { say('準備ができました。もう一度押してください。'); return; } if (e.name !== 'AbortError') throw e; say(); }
+    catch (e) { if (e.name === 'NotAllowedError') { say('準備ができました。もう一度押してください。'); return false; } if (e.name !== 'AbortError') throw e; say(); return false; }
   } else { for (const f of files) { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); } say('保存しました。'); }
-  ready = null;
+  ready = null; return true;
 });
-$('save').onclick = exportTake(false); $('split').onclick = exportTake(true);
+$('save').onclick = exportTake(false);
+/** 録音を止めて保存し、次の曲に進む。曲なしなら新しい曲なしを作って待つ */
+$('savenext').onclick = guard(async () => {
+  if (rec) await finish(); else if (playing) await toggle();
+  if (!take) { say('保存する録音がありません。'); return; }
+  if (!await exportTake(false)()) return;
+  const done = $('msg').textContent, next = songs[songs.indexOf(cur) + 1];
+  if (cur.empty) { blank(); await sendClips(); } else if (next) await select(next); else { say(done + ' これが最後の曲です。'); return; }
+  say(`${done} 次は「${cur.name}」です。`);
+}); $('split').onclick = exportTake(true);
 $('home').onclick = () => cur && !rec && seek(startSec(cur));
 $('prev').onclick = () => step(-1); $('next').onclick = () => step(1);
-$('bpm').onchange = () => { const v = parseBpm($('bpm').value); if (v && v !== cur.bpm) byHand({ bpm: v }); else if (!v) { say('BPMは20〜400の数字で入れてください。', true); showSong(); } };
+$('bpm').onchange = () => { const v = parseBpm($('bpm').value); if (v && v !== segAt(cur, pos).bpm) tempo({ bpm: v }); else if (!v) { say('BPMは20〜400の数字で入れてください。', true); tempoKey = ''; showTempo(); } };
 $('bpm').onkeydown = e => { if (e.key === 'Enter') $('bpm').blur(); };
 $('bpm').onfocus = () => $('bpm').select();
-$('sig').onchange = () => { const [num, den] = $('sig').value.split('/').map(Number); edit({ num, den }); $('sig').blur(); if (cur.auto && pcm && !loading) { cur.autoRes = null; detect(cur); } };
+$('bpm').onblur = () => { tempoKey = ''; showTempo(); };
+$('sig').onchange = () => {
+  const [num, den] = $('sig').value.split('/').map(Number); $('sig').blur();
+  if (segAt(cur, pos).i) { tempo({ num, den }); return; }
+  edit({ num, den }); if (cur.auto && pcm && !loading) { cur.autoRes = null; detect(cur); }
+};
+$('sub').onchange = () => { edit({ sub: +$('sub').value }); $('sub').blur(); };
 $('count').onchange = () => { edit({ countIn: +$('count').value }); $('count').blur(); };
-const tap = tapper(), onTap = () => { const v = cur && tap(performance.now(), cur.den); if (v >= 20 && v <= 400) byHand({ bpm: v }); };
+const tap = tapper(), onTap = () => { const v = cur && tap(performance.now(), segAt(cur, pos).den); if (v >= 20 && v <= 400) tempo({ bpm: v }); };
 $('auto').onclick = () => { if (cur.auto) return; if (cur.autoRes) edit({ auto: true, ...cur.autoRes }); else if (pcm && !loading) { cur.auto = true; showSong(); detect(cur); } };
 $('manual').onclick = () => { if (cur.auto) edit({ auto: false, ...cur.manual }); };
 $('half').onclick = () => { if (cur.bpm >= 40) edit({ bpm: Math.round(cur.bpm * 50) / 100 }); };
@@ -654,8 +801,11 @@ $('connect').onclick = reconnect;
 for (const id of ['driver', 'mic']) $(id).onchange = () => { cfg[id] = $(id).value; store.saveSettings(cfg); reconnect(); };
 document.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => { Object.assign(route(), PRESET[b.dataset.preset]); delete route().loop; for (const l of added()) { delete l.t.to?.[routeName()]; keepLane(l); } push(); showRoutes(); say(pa() ? 'クリックがA（PA側）からも出ます。' : '', pa()); });
 $('asio').onclick = guard(async () => { if (rec || playing) { say('止めてから開いてください。'); return; } await connect(); await out.panel(); });
-const KEYS = { ' ': toggle, r: record, k: () => els.click.querySelector('[data-k=mute]').click(), t: onTap, Home: () => $('home').click(), Enter: () => $('home').click(), PageDown: () => step(1), PageUp: () => step(-1) };
+const KEYS = { c: cycle, ' ': toggle, r: record, k: () => els.click.querySelector('[data-k=mute]').click(), t: onTap, Home: () => $('home').click(), Enter: () => $('home').click(), PageDown: () => step(1), PageUp: () => step(-1) };
 document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.target.matches('input[type=text]') && /^[zy]$/i.test(e.key)) { e.preventDefault(); undo(e.key.toLowerCase() === 'z' && !e.shiftKey); return; }
+  if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.matches('input[type=text]')) { e.preventDefault(); jump(+e.key - 1); return; }
+  if (e.key === 'Escape' && !$('stage').hidden) { stage(false); return; }
   if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target.matches('input[type=text],select')) return;
   if (e.key === 'Enter' && e.target.matches('button,li')) return;
   const f = KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
@@ -668,7 +818,7 @@ document.addEventListener('keyup', e => { if (e.key === ' ' && !e.target.matches
 guard(async () => {
   $('drvbox').hidden = !native; $('micbox').hidden = !ipad;
   $('asio').hidden = !native; $('mic').value = cfg.mic; $('loopbox').hidden = ipad; $('loop').value = cfg.loop;
-  showSong(); showTakes(); deviceLabel(); list(); frame(); poll();
+  showSong(); showTakes(); showUndo(); deviceLabel(); list(); frame(); poll();
   songs = await store.songs(); cur = songs.find(s => s.id === cfg.selected) || songs[0] || null;
   showSong(); list();
   if (!native && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

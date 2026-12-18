@@ -16,6 +16,7 @@
     <button id="play" title="再生/停止（スペース）" aria-pressed="false"><svg viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z"/></svg><span>再生</span></button>
     <button id="rec" title="録音（R）" aria-pressed="false"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/></svg><span>録音</span></button>
     <button id="next" title="次の曲（PageDown）"><svg viewBox="0 0 16 16"><path d="M11 3h2v10h-2zM3 3v10l7-5z"/></svg><span>次の曲</span></button>
+    <button id="savenext" title="録音を止めてドラムを保存し、次の曲へ進む（曲なしなら新しい曲なしを用意する）"><svg viewBox="0 0 16 16"><path d="M7 2h2v6h3l-4 4-4-4h3zM2 13h12v2H2z"/></svg><span>保存→次</span></button>
   </div>
   <div class="lcd"><div><b id="bars">1.1.000</b><small>小節.拍.ティック</small></div><div><b id="time">0:00.000</b><small>分:秒</small></div></div>
   <div class="group">
@@ -24,6 +25,7 @@
     <label>拍子<select id="sig"><option>4/4</option><option>3/4</option><option>2/4</option><option>5/4</option><option>6/4</option><option>7/4</option><option>6/8</option><option>7/8</option><option>9/8</option><option>12/8</option></select></label>
     <label>カウント<select id="count"><option value="0">なし</option><option value="1">1小節</option><option value="2">2小節</option></select></label>
   </div>
+  <button id="stagebtn" aria-pressed="false" title="本番用の大きな画面"><span>ステージ</span></button>
   <button id="device" aria-expanded="false" aria-controls="panel"><i id="lamp"></i><span id="devname">出力</span></button>
 </header>
 <div id="panel" hidden>
@@ -52,7 +54,14 @@
       <span>1小節目</span><output id="off">0.000</output>
       <span class="only-auto"><button id="half" title="BPMを半分にする"><span>÷2</span></button><button id="double" title="BPMを倍にする"><span>×2</span></button><button id="shift" title="1拍目を次の拍にずらす"><span>1拍ずらす</span></button></span>
       <span class="only-manual"><button id="here" title="再生位置を1小節目にする"><span>再生位置に</span></button><button id="snap" title="近くの音の立ち上がりに合わせる"><span>立ち上がりに</span></button></span>
+      <label>刻み<select id="sub"><option value="1">4分</option><option value="2">8分</option><option value="3">3連</option><option value="4">16分</option></select></label>
       <button data-nudge="-5"><span>−5ms</span></button><button data-nudge="5"><span>+5ms</span></button>
+    </div>
+    <div class="tools">
+      <button id="undo" title="取り消し（Ctrl+Z）"><span>取り消し</span></button><button id="redo" title="やり直し（Ctrl+Y）"><span>やり直し</span></button>
+      <button id="cycle" aria-pressed="false" title="範囲を繰り返す（C）。範囲は上の小節番号の帯をドラッグ"><span>サイクル</span></button>
+      <select id="marks" aria-label="マーカーへ移動（1〜9キー）"></select><button id="mark" title="再生位置の小節にマーカーを付ける"><span>＋印</span></button><button id="unmark" title="再生位置のマーカーを消す"><span>印を消す</span></button>
+      <span id="tempolabel"></span><button id="change" title="再生位置の小節から、BPMや拍子を変える"><span>ここで変える</span></button>
       <span class="fill"></span>
       <button id="addtrack" title="この曲に重ねて鳴らす音源を足す"><span>＋トラック</span></button><input id="file2" type="file" accept="audio/*,video/mp4,.mp3,.m4a,.wav,.mp4" multiple hidden>
       <button id="out" title="縮小"><span>−</span></button><button id="in" title="拡大"><span>＋</span></button>
@@ -63,6 +72,13 @@
     </div>
   </section>
 </main>
+<div id="stage" hidden>
+  <div class="top"><b id="s-song"></b><span id="s-next"></span></div>
+  <div id="s-bars">-</div>
+  <div id="s-beats"></div>
+  <div id="s-info"></div>
+  <div class="btns"><button id="s-prev">前の曲</button><button id="s-play">再生</button><button id="s-rec" aria-pressed="false">録音</button><button id="s-nextb">次の曲</button><button id="s-close">閉じる</button></div>
+</div>
 <script type="module" src="main.js"></script>
 </body>
 </html>
