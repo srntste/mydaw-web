@@ -89,11 +89,13 @@
     </div>
     <div class="col" id="m-done" hidden>
       <h3>できあがり</h3>
-      <video id="m-play" controls playsinline></video>
-      <p id="m-nocodec" hidden>このPCではこの動画の映像（HEVC）を再生できませんが、ファイルはできています。スマホで確かめてください。</p>
-      <div class="r"><span class="lab">始まり</span><span id="m-startv"></span><button id="m-sticks" title="スティックの合図の次の拍から始める"><span>スティックのあと</span></button><button id="m-here" title="再生している位置から始める"><span>ここから</span></button><button id="m-top"><span>頭から</span></button></div>
+      <div id="m-screen"><video id="m-play" controls playsinline></video><div id="m-boxes"></div></div>
+      <p id="m-nocodec" hidden>ここでは、この動画の形式（HEVC）の映像を表示できません。音と波形を見ながらカットして保存はできます。Chromeでブラウザ版を開くと、映像もぼかしも使えます。</p>
+      <canvas id="m-wave"></canvas>
+      <div class="r wrap"><output id="m-time"></output><button id="m-out" title="縮小"><span>−</span></button><button id="m-in" title="拡大（波形の上でホイールでも）"><span>＋</span></button></div>
+      <div class="r wrap"><button id="m-cut" title="波形をドラッグして選んだ所を消す（Delete）"><span>選んだ所をカット</span></button><button id="m-before" title="白い線より前を消す"><span>ここより前をカット</span></button><button id="m-after" title="白い線より後ろを消す"><span>ここより後ろをカット</span></button><button id="m-blur" aria-pressed="false"><span>ぼかし</span></button><button id="m-sticks" title="スティックの合図までを消し、次の拍から始める"><span>スティックまでカット</span></button><button id="m-undo" title="取り消し（Ctrl+Z）"><span>取り消し</span></button><button id="m-all" title="カットを全部やめる"><span>全部戻す</span></button></div>
       <div class="r"><span class="lab" title="音が映像より早いときは＋へ">ずれ</span><input id="m-shift" type="range" min="-200" max="200" step="1" aria-label="音のずれ（ミリ秒）"><output id="m-shiftv"></output></div>
-      <div class="r"><span id="m-path"></span><button id="m-open"><span>フォルダを開く</span></button><button id="m-get"><span>保存</span></button></div>
+      <div class="r"><span id="m-path"></span><button id="m-open"><span>フォルダを開く</span></button><button id="m-save" aria-pressed="false"><span>保存</span></button></div>
     </div>
   </div>
 </section>

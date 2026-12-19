@@ -863,6 +863,7 @@ document.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => { Obje
 $('asio').onclick = guard(async () => { if (rec || playing) { say('止めてから開いてください。'); return; } await connect(); await out.panel(); });
 const KEYS = { c: cycle, ' ': toggle, r: record, k: () => els.click.querySelector('[data-k=mute]').click(), t: onTap, Home: () => $('home').click(), Enter: () => $('home').click(), PageDown: () => step(1), PageUp: () => step(-1) };
 document.addEventListener('keydown', e => {
+  if (movie.shown && movie.key(e)) { e.preventDefault(); return; }
   if (movie.shown && (e.ctrlKey || e.metaKey || /^[1-9]$/.test(e.key))) return;
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.target.matches('input[type=text]') && /^[zy]$/i.test(e.key)) { e.preventDefault(); undo(e.key.toLowerCase() === 'z' && !e.shiftKey); return; }
   if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.matches('input[type=text]')) { e.preventDefault(); jump(+e.key - 1); return; }
@@ -874,7 +875,7 @@ document.addEventListener('keydown', e => {
   if (f) { e.preventDefault(); f(e); }
 });
 // スペースキーはどのボタンを選んでいても再生/停止にする
-document.addEventListener('keyup', e => { if (e.key === ' ' && !movie.shown && !e.target.matches('input[type=text]')) e.preventDefault(); });
+document.addEventListener('keyup', e => { if (e.key === ' ' && !e.target.matches('input[type=text],video')) e.preventDefault(); });
 
 /* ---------- 動画の画面 ---------- */
 /** 録音をまとめるときの、マイクごとの音量とパン。1本ならnull */

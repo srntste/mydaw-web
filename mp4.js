@@ -62,8 +62,8 @@ function track(m, b) {
   return { box: b, tkhd, mdhd, stbl, scale, dur, shown, parts, delay: wait - skip, kind: str(d, hdlr.body + 8), format: str(d, stsd.body + 12), entry: boxes(d, stsd.body + 8, stsd.end)[0] };
 }
 
-/** 音のひとかたまりごとの場所・大きさ・時刻 */
-function samples(m, t) {
+/** 音や映像のひとかたまり（映像なら1コマ）ごとの場所・大きさ・見せる時刻。並びはファイルに入っている順 */
+export function samples(m, t) {
   const { d } = m, b = k => inside(d, t.stbl, k), stsz = b('stsz'), stsc = b('stsc'), stts = b('stts'), co = b('stco') ?? b('co64');
   if (!stsz || !stsc || !stts || !co) throw new Error(BROKEN);
   const same = d.getUint32(stsz.body + 4), n = d.getUint32(stsz.body + 8), runs = d.getUint32(stsc.body + 4), chunks = d.getUint32(co.body + 4), wide = co.type === 'co64', out = [];
@@ -76,6 +76,9 @@ function samples(m, t) {
   }
   let i = 0, time = 0;
   for (let r = 0, rows = d.getUint32(stts.body + 4); r < rows; r++) { const o = stts.body + 8 + r * 8, step = d.getUint32(o + 4); for (let k = d.getUint32(o); k > 0 && i < out.length; k--) { out[i++].t = time / t.scale + t.delay; time += step; } }
+  const ctts = b('ctts'), stss = b('stss'); i = 0;
+  if (ctts) for (let r = 0, rows = d.getUint32(ctts.body + 4); r < rows; r++) { const o = ctts.body + 8 + r * 8, late = d.getInt32(o + 4) / t.scale; for (let k = d.getUint32(o); k > 0 && i < out.length; k--) out[i++].t += late; }
+  if (stss) for (let r = 0, rows = d.getUint32(stss.body + 4); r < rows; r++) { const s = out[d.getUint32(stss.body + 8 + r * 4) - 1]; if (s) s.key = true; } else for (const s of out) s.key = true;
   return out;
 }
 
@@ -125,6 +128,19 @@ export async function movieSound(m, each) {
   finally { if (dec.state !== 'closed') dec.close(); }
 }
 
+/** 映像を読むための設定。colorは色の情報の箱（あれば） */
+export function videoConfig(m) {
+  const { d, video: t } = m, kids = boxes(d, t.entry.body + 78, t.entry.end), hex = (v, n = 2) => v.toString(16).padStart(n, '0');
+  const width = d.getUint16(t.entry.body + 24), height = d.getUint16(t.entry.body + 26), c = kids.find(b => b.type === 'avcC' || b.type === 'hvcC'), colr = kids.find(b => b.type === 'colr');
+  if (!c) return null;
+  const description = new Uint8Array(d.buffer.slice(d.byteOffset + c.body, d.byteOffset + c.end)), x = description; let codec;
+  if (c.type === 'avcC') codec = `avc1.${hex(x[1])}${hex(x[2])}${hex(x[3])}`;
+  else { let bits = 0, f = new DataView(x.buffer).getUint32(2); for (let i = 0; i < 32; i++, f >>>= 1) bits = (bits << 1 | f & 1) >>> 0; let last = 11; while (last > 5 && !x[last]) last--; codec = `hvc1.${['', 'A', 'B', 'C'][x[1] >> 6]}${x[1] & 31}.${hex(bits, 1)}.${x[1] & 32 ? 'H' : 'L'}${x[12]}${[...x.slice(6, last + 1)].map(v => '.' + hex(v, 1).toUpperCase()).join('')}`; }
+  const k = video0(m), at = i => d.getInt32(k + i * 4) / 65536;
+  return { codec, width, height, description, color: colr ? new Uint8Array(d.buffer.slice(d.byteOffset + colr.start, d.byteOffset + colr.end)) : null, turn: [at(0), at(1), at(3), at(4)] };
+}
+const video0 = m => m.video.tkhd.body + (m.d.getUint8(m.video.tkhd.body) === 1 ? 52 : 40); // 向きを表す表の場所
+
 /* ---------- 音をAACにする ---------- */
 export const canEncode = () => 'AudioEncoder' in window && 'AudioDecoder' in window;
 const RATE = 48000;
@@ -171,40 +187,73 @@ function esds(asc) {
   return box('esds', n32(0), desc(3, n16(1), new Uint8Array(1), desc(4, new Uint8Array([0x40, 0x15, 0, 0, 0]), n32(192000, 192000), desc(5, asc)), desc(6, new Uint8Array([2]))));
 }
 
-/** 途中から始められるか（スローモーションなど、細かく編集された動画はできない） */
+/** カットできるか（スローモーションなど、もう細かく編集されている動画はできない） */
 export const canTrim = m => m.video.parts <= 1;
-/** 音を入れ替えた動画の作り方を返す。startは、元の動画の何秒から始めるか（映像の中身は残し、見せ始める位置だけを変える）。left, rightはstartからの音。元のファイルをコピーし、patches（[場所, 中身]）を上書きし、tailを後ろに足すと完成する */
-export async function replaceSound(m, left, right, start = 0) {
-  const pad = x => { const y = new Float32Array(x.length + 8192); y.set(x); return y; };
-  const skip = await delay(), { frames, asc } = await encode(pad(left), pad(right)), { f, d, top, at, mvhd, video } = m;
-  const raw = (from, to) => new Uint8Array(d.buffer, d.byteOffset + from, to - from), copy = b => raw(b.start, b.end);
-  const patches = [], ftyp = top.find(b => b.type === 'ftyp'), last = top.at(-1);
+const PAD = 8192;
+const aac = async (left, right) => { const pad = x => { const y = new Float32Array(x.length + PAD); y.set(x); return y; }; const skip = await delay(); return { skip, ...await encode(pad(left), pad(right)) }; };
+/** 目次のうち、ひとかたまりの大きさと場所の表。PER個ずつ続けて並んでいる */
+const PER = 48;
+function places(sizes, base) {
+  const starts = []; for (let i = 0, o = base; i < sizes.length; i++) { if (i % PER === 0) starts.push(o); o += sizes[i]; }
+  const full = sizes.length % PER, runs = [[1, PER, 1]]; if (full && starts.length > 1) runs.push([starts.length, full, 1]); else if (full) runs[0][1] = full;
+  return [box('stsc', n32(0, runs.length, ...runs.flat())), box('stsz', n32(0, 0, sizes.length), list32(sizes)),
+    (starts.at(-1) ?? 0) >= 2 ** 32 ? box('co64', n32(0, starts.length), list32(starts.flatMap(x => [Math.floor(x / 2 ** 32), x % 2 ** 32]))) : box('stco', n32(0, starts.length), list32(starts))];
+}
+const list32 = v => { const d = new DataView(new ArrayBuffer(v.length * 4)); for (let i = 0; i < v.length; i++) d.setUint32(i * 4, v[i]); return new Uint8Array(d.buffer); };
+/** 音のトラック。baseはファイルの中で音が始まる場所 */
+function soundTrack({ frames, asc, skip }, base, id, show) {
+  const stbl = box('stbl',
+    box('stsd', n32(0, 1), box('mp4a', n32(0), n16(0, 1), n32(0, 0), n16(2, 16, 0, 0), n32(RATE * 65536), esds(asc))),
+    box('stts', n32(0, 1, frames.length, 1024)), ...places(frames.map(x => x.length), base));
+  return box('trak',
+    box('tkhd', n32(3, 0, 0, id, 0, show, 0, 0), n16(0, 0, 0x100, 0), n32(...UNIT), n32(0, 0)),
+    box('edts', box('elst', n32(0, 1, show, skip, 0x10000))),
+    box('mdia', box('mdhd', n32(0, 0, 0, RATE, frames.length * 1024), n16(0x55c4, 0)), handler('soun', 'SoundHandler'), box('minf', box('smhd', n32(0, 0)), dinf(), stbl)));
+}
+/** 元の箱を写し、長さだけ書き換える */
+function resized(m, b, o32, o64, show) { const c = new Uint8Array(m.d.buffer, m.d.byteOffset + b.start, b.end - b.start).slice(), w = new DataView(c.buffer), o = b.body - b.start; if (show !== null) { if (w.getUint8(o) === 1) w.setBigUint64(o + o64, BigInt(show)); else w.setUint32(o + o32, show); } return c; }
+const videoId = m => m.d.getUint32(m.video.tkhd.body + (m.d.getUint8(m.video.tkhd.body) === 1 ? 20 : 12));
+const movieHead = (m, show) => { const h = resized(m, m.mvhd, 16, 24, show); new DataView(h.buffer).setUint32(h.length - 4, videoId(m) + 2); return h; };
+const total = (m, keep) => { const unit = t => Math.round(t * m.scale); return keep ? keep.reduce((n, [a, b]) => n + unit(b) - unit(a), 0) : unit(m.dur); };
+
+/** 音を入れ替えた動画の作り方を返す。keepは、元の動画のうち残す範囲 [[始まり, 終わり], ...]（秒）。映像の中身は触らず、どこを見せるかの一覧だけを書く。なければ全部。
+   left, rightは残す範囲をつないだ音。元のファイルをコピーし、patches（[場所, 中身]）を上書きし、tailを後ろに足すと完成する */
+export async function replaceSound(m, left, right, keep = null) {
+  const sound = await aac(left, right), { f, d, top, at, video } = m, raw = (from, to) => new Uint8Array(d.buffer, d.byteOffset + from, to - from), copy = b => raw(b.start, b.end);
+  const patches = [], ftyp = top.find(b => b.type === 'ftyp'), last = top.at(-1), unit = t => Math.round(t * m.scale), show = total(m, keep);
   // 元の目次は「空き」に変えて、新しい目次を後ろに置く
   patches.push([at.start + 4, name('free')]);
   if (last.open) { if (last.size >= 2 ** 32) throw new Error(BROKEN); patches.push([last.start, n32(last.size)]); }
   // iPhoneのMOVも、中身は同じなのでMP4として扱えるように名札を替える
   if (ftyp) { const n = (ftyp.size - 16) >> 2; patches.push([ftyp.start + 8, join([name('mp42'), n32(0), ...Array.from({ length: n }, (_, i) => name(i % 2 ? 'isom' : 'mp42'))])]); }
-
-  const sizes = frames.map(x => x.length), bytes = sizes.reduce((a, b) => a + b, 0), base = f.size + 8, PER = 48, starts = [];
-  for (let i = 0, o = base; i < sizes.length; i++) { if (i % PER === 0) starts.push(o); o += sizes[i]; }
-  const full = sizes.length % PER, runs = [[1, PER, 1]]; if (full && starts.length > 1) runs.push([starts.length, full, 1]); else if (full) runs[0][1] = full;
-  const wide = base + bytes >= 2 ** 32, show = Math.round((m.dur - start) * m.scale), count = sizes.length * 1024;
-  const stbl = box('stbl',
-    box('stsd', n32(0, 1), box('mp4a', n32(0), n16(0, 1), n32(0, 0), n16(2, 16, 0, 0), n32(RATE * 65536), esds(asc))),
-    box('stts', n32(0, 1, sizes.length, 1024)), box('stsc', n32(0, runs.length, ...runs.flat())), box('stsz', n32(0, 0, sizes.length), n32(...sizes)),
-    wide ? box('co64', n32(0, starts.length), n32(...starts.flatMap(x => [Math.floor(x / 2 ** 32), x % 2 ** 32]))) : box('stco', n32(0, starts.length), n32(...starts)));
-  const vid = d.getUint32(video.tkhd.body + (d.getUint8(video.tkhd.body) === 1 ? 20 : 12)), id = vid + 1;
-  const sound = box('trak',
-    box('tkhd', n32(3, 0, 0, id, 0, show, 0, 0), n16(0, 0, 0x100, 0), n32(...UNIT), n32(0, 0)),
-    box('edts', box('elst', n32(0, 1, show, skip, 0x10000))),
-    box('mdia', box('mdhd', n32(0, 0, 0, RATE, count), n16(0x55c4, 0)), handler('soun', 'SoundHandler'), box('minf', box('smhd', n32(0, 0)), dinf(), stbl)));
   // 映像のトラックは、映像に要るものだけを残す（撮影場所などの情報はここで落ちる）
-  const edts = inside(d, video.box, 'edts'), vmhd = inside(d, video.box, 'mdia', 'minf', 'vmhd'), mdhd = raw(video.mdhd.start, video.mdhd.end).slice();
+  const rows = [];
+  for (let [a, b] of keep ?? []) {
+    const late = Math.min(b, video.delay); if (late > a) { rows.push([unit(late) - unit(a), 0xffffffff]); a = late; } // 映像がまだ始まっていない所
+    if (unit(b) > unit(a)) rows.push([unit(b) - unit(a), Math.max(0, Math.round((a - video.delay) * video.scale))]);
+  }
+  const edts = inside(d, video.box, 'edts'), vmhd = inside(d, video.box, 'mdia', 'minf', 'vmhd'), mdhd = copy(video.mdhd).slice();
   new DataView(mdhd.buffer).setUint16(video.mdhd.body - video.mdhd.start + (d.getUint8(video.mdhd.body) === 1 ? 32 : 20), 0x55c4);
-  const length = (b, o32, o64) => { const c = copy(b).slice(), w = new DataView(c.buffer), o = b.body - b.start; if (start) { if (w.getUint8(o) === 1) w.setBigUint64(o + o64, BigInt(show)); else w.setUint32(o + o32, show); } return c; };
-  const from = start ? [box('edts', box('elst', n32(0, 1, show, Math.max(0, Math.round((start - video.delay) * video.scale)), 0x10000)))] : edts ? [copy(edts)] : [];
-  const picture = box('trak', length(video.tkhd, 20, 28), ...from,
+  const from = keep ? [box('edts', box('elst', n32(0, rows.length, ...rows.flatMap(r => [...r, 0x10000]))))] : edts ? [copy(edts)] : [];
+  const picture = box('trak', resized(m, video.tkhd, 20, 28, keep ? show : null), ...from,
     box('mdia', mdhd, handler('vide', 'VideoHandler'), box('minf', vmhd ? copy(vmhd) : box('vmhd', n32(1, 0, 0)), dinf(), copy(video.stbl))));
-  const head = length(mvhd, 16, 24); new DataView(head.buffer).setUint32(head.length - 4, id + 1);
-  return { patches, tail: join([n32(bytes + 8), name('mdat'), ...frames, box('moov', head, picture, sound)]) };
+  const bytes = sound.frames.reduce((n, x) => n + x.length, 0);
+  return { patches, tail: join([n32(bytes + 8), name('mdat'), ...sound.frames, box('moov', movieHead(m, keep ? show : null), picture, soundTrack(sound, f.size + 8, videoId(m) + 1, show))]) };
+}
+
+/** 映像も作り直した動画を書く。outは { write(中身), patch(場所, 中身) }。draw(put)は、1コマずつ put(中身, 見せる時刻, キーか) を呼び、最後に { avcC, width, height, color } を返す */
+export async function writeMovie(m, left, right, keep, out, draw) {
+  const V = 90000, head = box('ftyp', name('mp42'), n32(0), name('mp42'), name('isom'), name('avc1')), show = total(m, keep), base = head.length + 16, sizes = [], times = [], keys = []; let pos = base;
+  await out.write(join([head, n32(1), name('mdat'), n32(0, 0)]));
+  const info = await draw(async (data, t, key) => { if (key) keys.push(sizes.length + 1); sizes.push(data.length); times.push(Math.round(t * V)); pos += data.length; await out.write(data); });
+  if (!sizes.length) throw new Error('映像を作れませんでした。');
+  const sound = await aac(left, right), at = pos; for (const x of sound.frames) pos += x.length; await out.write(join(sound.frames));
+  const end = Math.round(show / m.scale * V), runs = []; times[0] = 0;
+  for (let i = 0; i < times.length; i++) { const step = (times[i + 1] ?? Math.max(end, times[i] + 1)) - times[i]; if (step < 0) throw new Error('映像の順番が合いませんでした。'); if (runs.at(-1)?.[1] === step) runs.at(-1)[0]++; else runs.push([1, step]); }
+  const entry = box('avc1', n32(0), n16(0, 1), n32(0, 0, 0, 0), n16(info.width, info.height), n32(72 * 65536, 72 * 65536, 0), n16(1), new Uint8Array(32), n16(24, 0xffff), box('avcC', info.avcC), ...(info.color ? [info.color] : []));
+  const picture = box('trak', resized(m, m.video.tkhd, 20, 28, show), box('edts', box('elst', n32(0, 1, show, 0, 0x10000))),
+    box('mdia', box('mdhd', n32(0, 0, 0, V, end), n16(0x55c4, 0)), handler('vide', 'VideoHandler'), box('minf', box('vmhd', n32(1, 0, 0)), dinf(),
+      box('stbl', box('stsd', n32(0, 1), entry), box('stts', n32(0, runs.length), list32(runs.flat())), box('stss', n32(0, keys.length), list32(keys)), ...places(sizes, base)))));
+  await out.write(box('moov', movieHead(m, show), picture, soundTrack(sound, at, videoId(m) + 1, show)));
+  const size = pos - head.length; await out.patch(head.length + 8, n32(Math.floor(size / 2 ** 32), size % 2 ** 32));
 }
