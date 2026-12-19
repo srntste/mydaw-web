@@ -13,6 +13,12 @@ function put(b, i, v) { const n = Math.round(Math.max(-1, Math.min(1, v)) * 8388
 /** 録音の中で、ドラム（またはミュージック）が入っている入力の番号 */
 export const chans = (t, part = 'drum') => t.loop ? (part === 'drum' ? [2, 3] : [0, 1]) : part === 'drum' ? Array.from({ length: t.ch }, (_, i) => i) : [];
 export const loudest = (t, part) => Math.max(0, ...chans(t, part).map(c => t.peak[c]));
+/** 実際にマイクが挿してある入力。何も挿していない入力も完全な無音にはならないので、一番大きい入力より40dB以上小さければ使っていないとみなす */
+export function used(t, part = 'drum') {
+  const list = chans(t, part), max = loudest(t, part);
+  if (part !== 'drum' || !max) return list;
+  return list.filter(c => t.peak[c] > max / 100);
+}
 
 /** 録音中のデータを受け取り、5秒ごとに端末へ保存する。途中で落ちてもそこまでは残る。 */
 export class Recorder {
@@ -44,14 +50,13 @@ export class Recorder {
 // 4入力のときは 1・2=中央、3=左、4=右（キック、スネア、オーバーヘッドL/R）
 const PAN = [[1, 1], [1, 1], [1, 0], [0, 1]];
 
-/** 1本にまとめたWAV。2入力はそのままL/R、片方しか使っていなければモノラルにする。 */
-export async function mixWav(t, part = 'drum') {
-  const parts = await store.parts(t.id), list = chans(t, part);
+/** 1本にまとめたWAV。使っている入力が1本ならモノラル、2本なら pan2 で「真ん中にまとめる(center)」か「左右に分ける(lr)」。 */
+export async function mixWav(t, part = 'drum', pan2 = 'center') {
+  const parts = await store.parts(t.id), list = used(t, part);
   if (t.ch === 1) return wav(1, t.rate, parts);
+  if (list.length === 1) return pick(t, list, parts);
   if (list.length === 2) {
-    // 何も挿していない入力も完全な無音にはならないので、もう片方より40dB以上小さければ使っていないとみなす
-    const [a, b] = list.map(c => t.peak[c]);
-    if (part === 'drum' && a !== b && Math.min(a, b) <= Math.max(a, b) / 100) return channelWav(t, list[a > b ? 0 : 1], parts);
+    if (part === 'drum' && pan2 !== 'lr') return center(t, list, parts);
     return t.ch === 2 ? wav(2, t.rate, parts) : pick(t, list, parts);
   }
   const each = f => parts.forEach((p, n) => { const b = new Uint8Array(p); for (let i = 0, k = 0; i < b.length; i += t.ch * 3, k++) { let l = 0, r = 0; for (let c = 0; c < t.ch; c++) { const v = read(b, i + c * 3); l += v * PAN[c][0]; r += v * PAN[c][1]; } f(l, r, n, k); } });
@@ -59,6 +64,14 @@ export async function mixWav(t, part = 'drum') {
   const out = parts.map(p => new Uint8Array(p.byteLength / t.ch * 2));
   each((l, r, n, k) => { put(out[n], k * 6, l / max); put(out[n], k * 6 + 3, r / max); });
   return wav(2, t.rate, out);
+}
+/** 2本のマイクを足して1本に。割れるときだけ全体を下げる */
+function center(t, list, parts) {
+  const each = f => parts.forEach((p, n) => { const b = new Uint8Array(p); for (let i = 0, k = 0; i < b.length; i += t.ch * 3, k++) { let v = 0; for (const c of list) v += read(b, i + c * 3); f(v, n, k); } });
+  let max = 1; each(v => { max = Math.max(max, Math.abs(v)); });
+  const out = parts.map(p => new Uint8Array(p.byteLength / t.ch));
+  each((v, n, k) => put(out[n], k * 3, v / max));
+  return wav(1, t.rate, out);
 }
 export const channelWav = async (t, c, parts) => pick(t, [c], parts ?? await store.parts(t.id));
 /** 指定した入力だけを、録ったままの音で取り出す */

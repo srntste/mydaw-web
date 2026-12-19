@@ -1,11 +1,11 @@
 import { native, ipad, drivers, open, saveFile, pickSave, updateCheck, updateInstall, TRACKS, LAYOUT, INPUTS } from './backend.js';
 import * as store from './store.js';
-import { Recorder, mixWav, channelWav, chans, loudest as takePeak } from './take.js';
+import { Recorder, mixWav, channelWav, chans, used, loudest as takePeak } from './take.js';
 import { reduce } from './analyze.js';
 import { beatSec, barSec, startSec, barsText, timeText, parseBpm, tapper, findOnset, segs, segAt, barTime, barAt } from './timing.js';
 
 const $ = id => document.getElementById(id);
-const cfg = store.settings({ driver: '', mic: '1', loop: '0', routes: {}, rate: 48000, sound: 0, selected: '', oke: { db: 0, mute: false }, click: { db: -6, mute: false }, drum: { db: 0, mute: false } });
+const cfg = store.settings({ driver: '', mic: '1', loop: '0', pan2: 'center', routes: {}, rate: 48000, sound: 0, selected: '', oke: { db: 0, mute: false }, click: { db: -6, mute: false }, drum: { db: 0, mute: false } });
 // 出力先の表。つなぎ方ごとに別々に覚える。数字はビットで、1=出力1, 2=出力2, 4=出力3, 8=出力4
 const PRESET = { ab: { oke: 15, drum: 15, click: 12 }, lr: { oke: 1, drum: 1, click: 2 }, all: { oke: 15, drum: 15, click: 15 } };
 for (const [k, p] of [['ab', 'ab'], ['lr', 'lr'], ['music', 'all']]) cfg.routes[k] ??= { ...PRESET[p], vol: Array(8).fill(0) };
@@ -172,7 +172,7 @@ async function sendTake() { const id = loadId, [d, l] = [drum, loop]; await put(
 async function openTake(t, rate) {
   const one = async part => {
     if (!t || !chans(t, part).length) return null;
-    try { return { ...toClip(await decode('録音', await (await mixWav(t, part)).arrayBuffer(), rate)), start: t.start + (t.shift ?? 0) / 1000 }; }
+    try { return { ...toClip(await decode('録音', await (await mixWav(t, part, cfg.pan2)).arrayBuffer(), rate)), start: t.start + (t.shift ?? 0) / 1000 }; }
     catch (e) { console.error(e); return null; }
   };
   return [await one('drum'), await one('loop')];
@@ -440,7 +440,7 @@ async function keep(r) {
     const quiet = takePeak(t, 'drum') < .001, noMusic = t.loop && takePeak(t, 'loop') < .001;
     if (quiet) say(`録音しましたが、ドラムがほぼ無音です。${t.loop ? 'マイクを3番と4番の端子に挿しているか、' : ''}入力つまみとマイクを確認してください。`, true);
     else if (noMusic) say('ドラムは録れましたが、ミュージックが無音です。AMS-44のLOOPBACKをオン、切替スイッチをMUSICにして、曲がAMS-44から鳴っているか確認してください。', true);
-    else say(t.loop ? `ミュージックとドラムを別々に録音しました。${t.loopMute ? '曲と二重になるので、ミュージックはミュートしてあります。' : ''}` : `録音しました（入力${t.ch}本）`);
+    else say(t.loop ? `ミュージックとドラムを別々に録音しました。${t.loopMute ? '曲と二重になるので、ミュージックはミュートしてあります。' : ''}` : `録音しました（マイク${used(t).length}本）`);
   } finally { loading = false; showTracks(); push(); dirty = true; }
 }
 async function useTake(t) {
@@ -682,7 +682,7 @@ function showTakes() {
   $('take').value = take?.id ?? '';
   for (const id of ['take', 'save', 'split', 'deltake', 'tshift']) $(id).disabled = !take;
   showShift();
-  if (take && chans(take).length < 2) $('split').disabled = true;
+  if (take && used(take).length < 2) $('split').disabled = true;
 }
 /** 録音のずれ（ミリ秒）。ドラムと一緒に録ったミュージックも同じだけ動かす */
 const showShift = () => { const v = take?.shift ?? 0; $('tshift').value = v; $('tshiftv').textContent = (v > 0 ? '+' : '') + v + 'ms'; };
@@ -717,7 +717,7 @@ const exportTake = split => guard(async () => {
   }
   if (ready?.key !== key) {
     say('ドラムを保存しています');
-    const list = split ? await Promise.all(chans(take).map(async c => [`${base}_入力${c + 1}`, await channelWav(take, c)])) : [[base, await mixWav(take)]];
+    const list = split ? await Promise.all(used(take).map(async c => [`${base}_入力${c + 1}`, await channelWav(take, c)])) : [[base, await mixWav(take, 'drum', cfg.pan2)]];
     if (native) for (const f of list) f[0] += '.wav';
     ready = { key, list };
   }
@@ -796,6 +796,10 @@ $('loop').onchange = () => {
   cfg.loop = $('loop').value; store.saveSettings(cfg); $('loop').blur();
   say(cfg.loop === '1' ? 'マイクは3番と4番の端子に挿し、AMS-44のLOOPBACKをオン、切替スイッチをMUSICにしてください。' : 'AMS-44のLOOPBACKはオフにしてください。オンのままだと、曲がマイク1・2に混ざります。');
 };
+$('pan2').onchange = guard(async () => {
+  cfg.pan2 = $('pan2').value; store.saveSettings(cfg); $('pan2').blur(); ready = null;
+  if (take && !rec) await useTake(take);
+});
 const reconnect = guard(async () => { await disconnect(); await connect(); });
 $('connect').onclick = reconnect;
 for (const id of ['driver', 'mic']) $(id).onchange = () => { cfg[id] = $(id).value; store.saveSettings(cfg); reconnect(); };
@@ -828,7 +832,7 @@ $('updnow').onclick = guard(async () => {
 /* ---------- 起動 ---------- */
 guard(async () => {
   $('drvbox').hidden = !native; $('micbox').hidden = !ipad;
-  $('asio').hidden = !native; $('mic').value = cfg.mic; $('loopbox').hidden = ipad; $('loop').value = cfg.loop;
+  $('asio').hidden = !native; $('mic').value = cfg.mic; $('loopbox').hidden = ipad; $('loop').value = cfg.loop; $('pan2').value = cfg.pan2;
   showSong(); showTakes(); showUndo(); deviceLabel(); list(); frame(); poll();
   songs = await store.songs(); cur = songs.find(s => s.id === cfg.selected) || songs[0] || null;
   showSong(); list();
