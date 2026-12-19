@@ -1,4 +1,4 @@
-import { native, ipad, drivers, open, saveFile, pickSave, TRACKS, LAYOUT, INPUTS } from './backend.js';
+import { native, ipad, drivers, open, saveFile, pickSave, updateCheck, updateInstall, TRACKS, LAYOUT, INPUTS } from './backend.js';
 import * as store from './store.js';
 import { Recorder, mixWav, channelWav, chans, loudest as takePeak } from './take.js';
 import { reduce } from './analyze.js';
@@ -823,6 +823,9 @@ guard(async () => {
   showSong(); list();
   if (!native && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   if (native) {
+    // 開いたときに新しい版を確認し、あれば入れ替えて開き直す（録音や再生の前だけ）
+    const v = await Promise.race([updateCheck().catch(() => null), new Promise(r => setTimeout(() => r(null), 8000))]);
+    if (v && !playing && !rec) { say(`新しい版（${v}）に更新しています。少し待つと開き直します。`); await updateInstall(); return; }
     const d = await drivers();
     $('driver').replaceChildren(...d.map(n => new Option(n, n)));
     if (!d.includes(cfg.driver)) cfg.driver = d.find(n => /AMS-44/i.test(n)) || d[0] || '';

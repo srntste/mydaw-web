@@ -138,6 +138,9 @@ async function openWeb({ useMic }) {
 
 export const open = opts => native ? openNative(opts) : openWeb(opts);
 
+/** Windowsアプリ用: 新しい版があれば番号を返す。installで入れ替えて開き直す */
+export const updateCheck = () => native ? invoke('update_check') : Promise.resolve(null);
+export const updateInstall = () => invoke('update_install');
 /** Windowsアプリ用: 保存する場所と名前を選んでもらう。やめたらnull */
 export const pickSave = (name, dir) => invoke('pick_save', { name, dir: dir || null });
 /** Windowsアプリ用: 選んだ場所にWAVを書く */
