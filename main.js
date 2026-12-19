@@ -1,6 +1,7 @@
 import { native, ipad, drivers, open, saveFile, pickSave, updateCheck, updateInstall, TRACKS, LAYOUT, INPUTS } from './backend.js';
 import * as store from './store.js';
 import { Recorder, mixWav, balanceWav, channelWav, chans, used, loudest as takePeak } from './take.js';
+import { movieScreen } from './movie.js';
 import { reduce } from './analyze.js';
 import { beatSec, barSec, startSec, barsText, timeText, parseBpm, tapper, findOnset, segs, segAt, barTime, barAt } from './timing.js';
 
@@ -23,6 +24,7 @@ let ins = 0;                           // 届いている入力の数
 let rec = null;                        // 録音中だけ入る
 let view = { start: 0, span: 10 };     // 波形の表示範囲（秒）
 let dirty = true;
+let movie = null;                      // 動画の画面
 
 const say = (t = '', bad = false) => { $('msg').textContent = t; $('msg').className = bad ? 'bad' : ''; };
 const guard = f => async (...a) => { try { return await f(...a); } catch (e) { console.error(e); say(e?.message || String(e), true); } };
@@ -469,7 +471,7 @@ async function keep(r) {
     if (quiet) say(`録音しましたが、ドラムがほぼ無音です。${t.loop ? 'マイクを3番と4番の端子に挿しているか、' : ''}入力つまみとマイクを確認してください。`, true);
     else if (noMusic) say('ドラムは録れましたが、ミュージックが無音です。AMS-44のLOOPBACKをオン、切替スイッチをMUSICにして、曲がAMS-44から鳴っているか確認してください。', true);
     else say(t.loop ? `ミュージックとドラムを別々に録音しました。${t.loopMute ? '曲と二重になるので、ミュージックはミュートしてあります。' : ''}` : used(t).length > 1 ? `録音しました（マイク${used(t).length}本）。マイクごとに音量とパンを決めると、「ドラムだけ保存」でその通りにまとめます。` : '録音しました');
-  } finally { loading = false; showTracks(); push(); dirty = true; }
+  } finally { loading = false; showTracks(); push(); dirty = true; movie.changed(); }
 }
 async function useTake(t) {
   take = t; showTakes(); [drum, loop, mics] = await openTake(t, out?.rate || cfg.rate); showTracks(); dirty = true;
@@ -603,7 +605,7 @@ function frame() {
   const c = cur?.cycle; if (playing && !rec && c?.on && pos < c.b && t >= c.b) t = c.a + (t - c.b);
   // 拡大中は再生位置に合わせてページをめくる
   if (playing && !touches.size && (t > view.start + view.span || t < view.start)) { view.start = t - view.span * .05; clampView(); }
-  draw();
+  if (!movie?.shown) draw();
   $('cursor').style.transform = `translateX(${Math.round((t - view.start) / view.span * canvas.clientWidth)}px)`;
   $('bars').textContent = cur ? barsText(cur, t) : '-.-.---'; $('time').textContent = timeText(t);
   if (!playing) showTempo();
@@ -647,7 +649,7 @@ function buildTrack(l) {
   const name = l.key, el = els[name] = Object.assign(document.createElement('div'), { className: 'track' });
   el.dataset.track = l.t ? 'extra' : name; if (l.color) el.style.setProperty('--c', l.color);
   el.innerHTML = `<div class="r"><strong></strong>${name === 'click' ? '<select aria-label="音色"><option value="0">電子音</option><option value="1">木</option><option value="2">チッ</option></select>' : name === 'drum' ? '<select id="take" aria-label="録音"></select>' : ''}${name === 'click' ? '' : '<button data-k="solo" title="ソロ（このトラックだけ鳴らす）">S</button>'}<button data-k="mute" title="ミュート">M</button></div>
-    ${[0, 1].map(n => `<div class="r"><button data-route="${n}"></button><input type="range" min="-60" max="${name === 'click' ? 18 : 12}" step="0.5"><output></output></div>`).join('')}${l.t ? '<div class="r"><div class="meter"><i></i><s></s></div><button class="s" data-k="place"></button><button class="s" data-k="del">削除</button></div>' : '<div class="meter"><i></i><s></s></div>'}${name === 'drum' ? '<div class="r"><button class="w x" id="save" title="曲やクリックを入れず、ドラムだけを1つのWAVで保存する">ドラムだけ保存</button><button class="w" id="split" title="マイクごとに分けたWAVで保存する">マイク別</button><button class="w" id="deltake">削除</button></div><div class="r"><span class="lab" title="録音が遅れて聞こえるときは−へ">ずれ</span><input type="range" id="tshift" min="-100" max="100" step="1" aria-label="録音のずれ（ミリ秒）"><output id="tshiftv"></output></div><div class="r" id="inputs"></div>' : ''}`;
+    ${[0, 1].map(n => `<div class="r"><button data-route="${n}"></button><input type="range" min="-60" max="${name === 'click' ? 18 : 12}" step="0.5"><output></output></div>`).join('')}${l.t ? '<div class="r"><div class="meter"><i></i><s></s></div><button class="s" data-k="place"></button><button class="s" data-k="del">削除</button></div>' : '<div class="meter"><i></i><s></s></div>'}${name === 'drum' ? '<div class="r"><button class="w x" id="save" title="曲やクリックを入れず、ドラムだけを1つのWAVで保存する">ドラムだけ保存</button><button class="w" id="split" title="マイクごとに分けたWAVで保存する">マイク別</button><button class="w" id="tomovie" title="この録音と同じ演奏の動画を探して合わせる">動画</button><button class="w" id="deltake">削除</button></div><div class="r"><span class="lab" title="録音が遅れて聞こえるときは−へ">ずれ</span><input type="range" id="tshift" min="-100" max="100" step="1" aria-label="録音のずれ（ミリ秒）"><output id="tshiftv"></output></div><div class="r" id="inputs"></div>' : ''}`;
   const title = el.querySelector('strong'); title.textContent = title.title = l.name;
   const mute = el.querySelector('[data-k=mute]'), show = () => mute.setAttribute('aria-pressed', String(muted(l)));
   el.querySelectorAll('input:not(#tshift)').forEach((range, n) => {
@@ -733,7 +735,7 @@ function showTakes() {
   $('take').replaceChildren(...takes.map(t => new Option(`録音${t.no}（${timeText(t.frames / t.rate).split('.')[0]}）`, t.id)));
   if (!takes.length) $('take').append(new Option('録音なし', ''));
   $('take').value = take?.id ?? '';
-  for (const id of ['take', 'save', 'split', 'deltake', 'tshift']) $(id).disabled = !take;
+  for (const id of ['take', 'save', 'split', 'tomovie', 'deltake', 'tshift']) $(id).disabled = !take;
   showShift();
   if (take && used(take).length < 2) $('split').disabled = true;
 }
@@ -832,7 +834,7 @@ $('addtrack').onclick = () => $('file2').click();
 $('file2').onchange = async () => { const f = [...$('file2').files]; $('file2').value = ''; await addTracks(f); };
 $('file').onchange = async () => { const f = [...$('file').files]; $('file').value = ''; await addFiles(f); };
 document.ondragover = e => e.preventDefault();
-document.ondrop = e => { e.preventDefault(); if (e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]); };
+document.ondrop = e => { e.preventDefault(); if (movie.shown) movie.drop([...e.dataTransfer.files]); else if (e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]); };
 const move = guard(async d => {
   const i = songs.indexOf(cur), j = i + d; if (!songs[j]) return;
   [songs[i], songs[j]] = [songs[j], songs[i]]; songs.forEach((s, n) => s.order = n); list(); await store.save(songs);
@@ -861,16 +863,30 @@ document.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => { Obje
 $('asio').onclick = guard(async () => { if (rec || playing) { say('止めてから開いてください。'); return; } await connect(); await out.panel(); });
 const KEYS = { c: cycle, ' ': toggle, r: record, k: () => els.click.querySelector('[data-k=mute]').click(), t: onTap, Home: () => $('home').click(), Enter: () => $('home').click(), PageDown: () => step(1), PageUp: () => step(-1) };
 document.addEventListener('keydown', e => {
+  if (movie.shown && (e.ctrlKey || e.metaKey || /^[1-9]$/.test(e.key))) return;
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.target.matches('input[type=text]') && /^[zy]$/i.test(e.key)) { e.preventDefault(); undo(e.key.toLowerCase() === 'z' && !e.shiftKey); return; }
   if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.matches('input[type=text]')) { e.preventDefault(); jump(+e.key - 1); return; }
   if (e.key === 'Escape' && !$('stage').hidden) { stage(false); return; }
   if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target.matches('input[type=text],select')) return;
   if (e.key === 'Enter' && e.target.matches('button,li')) return;
+  if (movie.shown && e.key.toLowerCase() !== 'r') return; // 動画の画面では録音だけ
   const f = KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
   if (f) { e.preventDefault(); f(e); }
 });
 // スペースキーはどのボタンを選んでいても再生/停止にする
-document.addEventListener('keyup', e => { if (e.key === ' ' && !e.target.matches('input[type=text]')) e.preventDefault(); });
+document.addEventListener('keyup', e => { if (e.key === ' ' && !movie.shown && !e.target.matches('input[type=text]')) e.preventDefault(); });
+
+/* ---------- 動画の画面 ---------- */
+/** 録音をまとめるときの、マイクごとの音量とパン。1本ならnull */
+const takeMix = t => { const l = used(t); return l.length < 2 ? null : l.filter(c => !micCfg(c).mute).map(c => ({ c, gain: toGain(micCfg(c).db), pan: micCfg(c).pan / 100 })); };
+movie = movieScreen({
+  cfg, say, guard, take: () => take, recording: () => !!rec, record: () => rec || record(), finish, save: () => store.saveSettings(cfg),
+  takes: async () => (await store.allTakes()).map(t => ({ t, song: songs.find(s => s.id === t.songId) })).filter(x => x.song),
+  mixKey: t => JSON.stringify(takeMix(t)),
+  takeSound: t => { const m = takeMix(t); if (m && !m.length) throw new Error('マイクが全部ミュートになっています。'); return m ? balanceWav(t, m) : mixWav(t); },
+  back: () => { dirty = true; }
+});
+$('tomovie').onclick = () => { if (playing || loading || !take) { say('止めてから押してください。'); return; } return movie.run(); };
 
 /* ---------- 新しい版 ---------- */
 function offerUpdate(v) {

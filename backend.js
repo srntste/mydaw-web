@@ -150,3 +150,27 @@ export async function saveFile(path, blob) {
   finally { await invoke('save_end'); }
   return path;
 }
+
+/* ---------- 動画 ---------- */
+/** フォルダの中の動画。[フォルダ, 一覧] */
+export const videoList = dir => invoke('videos', { dir: dir || null });
+export const pickFolder = dir => invoke('pick_folder', { dir: dir || null });
+export const videoFile = (path, size) => ({ size, read: (from, to) => invoke('video_read', { path, from, to }) });
+export const reveal = path => invoke('reveal', { path });
+export const phoneStart = token => invoke('phone_start', { token });
+export const phonePoll = view => invoke('phone_poll', { view });
+export const phoneStop = () => native ? invoke('phone_stop') : Promise.resolve();
+/** 音を入れ替えた動画を作る。oldがあれば、前に作ったものを置き換える */
+export async function makeMovie(v, { patches, tail }, old) {
+  if (!native || v.blob) {
+    const src = v.blob, parts = []; let at = 0;
+    for (const [o, b] of patches.slice().sort((a, b) => a[0] - b[0])) { parts.push(src.slice(at, o), b); at = o + b.length; }
+    const blob = new Blob([...parts, src.slice(at), tail], { type: 'video/mp4' }), name = v.name.replace(/\.[^.]+$/, '') + '_完成.mp4';
+    if (!native) return { blob, name, url: URL.createObjectURL(blob) };
+    throw new Error('この動画は「フォルダを選ぶ」から開いてください。');
+  }
+  const [part, dst] = await invoke('movie_begin', { src: v.path, patches: patches.map(([o, b]) => [o, [...b]]), replace: old?.path ?? null }); let ok = false;
+  try { for (let i = 0; i < tail.length; i += 1 << 20) await invoke('save_chunk', tail.slice(i, i + (1 << 20))); ok = true; }
+  finally { await invoke('movie_end', { part, dst, ok }); }
+  return { path: dst, name: dst.replace(/^.*[\\/]/, ''), url: `${window.__TAURI__.core.convertFileSrc(dst)}?${Date.now()}` };
+}

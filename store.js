@@ -28,6 +28,7 @@ export async function remove(song) {
 
 // 録音。takesが一覧、partsが5秒ごとの中身
 export const takes = async songId => (await tx(['takes'], 'readonly', t => t.objectStore('takes').getAll())).filter(t => t.songId === songId).sort((a, b) => a.no - b.no);
+export const allTakes = async () => (await tx(['takes'], 'readonly', t => t.objectStore('takes').getAll())).filter(t => t.frames).sort((a, b) => b.date - a.date);
 export const addPart = (take, n, data) => tx(['takes', 'parts'], 'readwrite', t => { t.objectStore('parts').put(data, [take.id, n]); t.objectStore('takes').put(take); });
 export const parts = id => tx(['parts'], 'readonly', t => t.objectStore('parts').getAll(partsOf(id)));
 export const saveTake = take => tx(['takes'], 'readwrite', t => { t.objectStore('takes').put(take); });

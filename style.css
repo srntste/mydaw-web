@@ -89,6 +89,25 @@ aside{display:flex;flex-direction:column;min-height:0;border-right:1px solid var
 #matrix input{flex:1;width:auto;height:30px;padding:0;background:none;border:0;accent-color:var(--on);touch-action:none}
 #matrix output{width:34px;text-align:right;font:11px "SF Mono",Menlo,Consolas,monospace}
 [data-c=oke]{--c:var(--oke)}[data-c=drum]{--c:var(--drum)}[data-c=click]{--c:var(--click)}
+/* 動画の画面 */
+body.movie main,body.movie .lcd,body.movie header .group:not(:first-child),body.movie #stagebtn,body.movie header .group:first-child button:not(#rec){display:none}
+#movie{flex:1;min-height:0;display:flex;flex-direction:column}
+#movie .cols{flex:1;min-height:0;display:flex}
+#movie .col{flex:1;display:flex;flex-direction:column;gap:8px;padding:10px;overflow:auto}#movie .col+.col{border-left:1px solid var(--line)}
+#movie h3{font-size:13px;margin:4px 0 0;color:var(--oke)}#movie p{margin:0;color:var(--dim)}
+#movie .r{display:flex;align-items:center;gap:8px}#movie .r>*{flex-shrink:0}
+#movie .lab{width:42px;color:var(--dim)}#m-startv{color:var(--ink)}
+#m-src,#m-dir,#m-path,#m-startv,#m-shift{flex:1 1 0!important;width:auto}#m-src{font-size:14px}
+#m-dir,#m-path,#m-startv{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim);user-select:text;-webkit-user-select:text}
+#m-find{--c:var(--ok);color:var(--ok);border-color:var(--ok);height:44px;flex-shrink:0}
+#m-list{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+#m-list li{display:grid;grid-template-columns:minmax(0,1fr) auto 56px;gap:10px;align-items:center;min-height:40px;padding:0 6px;border-bottom:1px solid var(--line);cursor:pointer}
+#m-list li[aria-current=true]{background:#162430;box-shadow:inset 3px 0 0 var(--on)}
+#m-list span{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#m-list span:first-child{color:var(--ink)}#m-list span:last-child{text-align:right}
+#m-list span.sure{color:var(--ok)}#m-list span.maybe{color:#ffc83d}
+#m-play{width:100%;flex:1 1 0;min-height:180px;background:#000}
+#m-shift{height:30px;padding:0;background:none;border:0;accent-color:var(--on)}#m-shiftv{width:56px;text-align:right;font-family:"SF Mono",Menlo,Consolas,monospace}
+#m-qr{display:flex;gap:12px;align-items:center}#m-code{width:150px;height:150px;background:#fff}#m-qr div{display:flex;flex-direction:column;gap:6px;color:var(--dim)}#m-state{color:var(--ink)}#m-state.on{color:var(--ok)}#m-url{user-select:text;-webkit-user-select:text;word-break:break-all;font-size:12px}
 /* 横幅が狭いとき（Apple Musicの横の3割に置くなど） */
 @media(max-width:760px){
   header{gap:6px}header .group:first-child{flex-basis:100%;justify-content:space-between}header .group:first-child button{flex:1;min-width:0}
@@ -96,5 +115,6 @@ aside{display:flex;flex-direction:column;min-height:0;border-right:1px solid var
   .tools{flex-wrap:nowrap;overflow-x:auto;padding:5px 8px}.tools>*{flex-shrink:0}.track button.w{font-size:11px;padding:0 2px}
   main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
   aside{border-right:0;border-bottom:1px solid var(--line);max-height:150px}aside .foot{display:none}#songs li{min-height:34px}
+  #movie .cols{display:block;overflow:auto}#movie .col{overflow:visible}#movie .col+.col{border-left:0;border-top:1px solid var(--line)}#m-play{max-height:50vh}
   #lanes{grid-template-columns:182px minmax(0,1fr)}.track{padding:6px 8px}
 }

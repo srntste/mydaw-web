@@ -57,6 +57,7 @@
       <span class="only-manual"><button id="here" title="再生位置を1小節目にする"><span>再生位置に</span></button><button id="snap" title="近くの音の立ち上がりに合わせる"><span>立ち上がりに</span></button></span>
       <label>刻み<select id="sub"><option value="1">4分</option><option value="2">8分</option><option value="3">3連</option><option value="4">16分</option></select></label>
       <button data-nudge="-5"><span>−5ms</span></button><button data-nudge="5"><span>+5ms</span></button>
+      <span class="fill"></span><button id="moviebtn" title="録音や音声ファイルを、同じ演奏の動画と合わせる"><span>動画</span></button>
     </div>
     <div class="tools">
       <button id="undo" title="取り消し（Ctrl+Z）"><span>取り消し</span></button><button id="redo" title="やり直し（Ctrl+Y）"><span>やり直し</span></button>
@@ -73,6 +74,29 @@
     </div>
   </section>
 </main>
+<section id="movie" hidden>
+  <div class="tools"><button id="m-back"><span>DAWに戻る</span></button><h2>動画と合わせる</h2></div>
+  <div class="cols">
+    <div class="col">
+      <h3>音</h3>
+      <div class="r"><select id="m-src" aria-label="合わせる音"></select><button id="m-file" title="録音のほかに持っている音声ファイルを使う"><span>音声ファイル</span></button><input id="m-afile" type="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.flac" hidden></div>
+      <h3>動画</h3>
+      <div class="r"><span id="m-dir"></span><button id="m-folder"><span>動画を選ぶ</span></button><input id="m-vfile" type="file" accept="video/*,.mp4,.mov" multiple hidden><button id="m-phone" aria-pressed="false"><span>スマホから送る</span></button></div>
+      <div id="m-qr" hidden><img id="m-code" alt="スマホで読み取るQRコード"><div><b id="m-state"></b><span>スマホとPCを同じWi-Fiにつなぎ、カメラで読み取ります。</span><span id="m-url"></span></div></div>
+      <button id="m-find"><span>同じ演奏を探す</span></button>
+      <p id="m-none">動画がありません。</p>
+      <ol id="m-list"></ol>
+    </div>
+    <div class="col" id="m-done" hidden>
+      <h3>できあがり</h3>
+      <video id="m-play" controls playsinline></video>
+      <p id="m-nocodec" hidden>このPCではこの動画の映像（HEVC）を再生できませんが、ファイルはできています。スマホで確かめてください。</p>
+      <div class="r"><span class="lab">始まり</span><span id="m-startv"></span><button id="m-sticks" title="スティックの合図の次の拍から始める"><span>スティックのあと</span></button><button id="m-here" title="再生している位置から始める"><span>ここから</span></button><button id="m-top"><span>頭から</span></button></div>
+      <div class="r"><span class="lab" title="音が映像より早いときは＋へ">ずれ</span><input id="m-shift" type="range" min="-200" max="200" step="1" aria-label="音のずれ（ミリ秒）"><output id="m-shiftv"></output></div>
+      <div class="r"><span id="m-path"></span><button id="m-open"><span>フォルダを開く</span></button><button id="m-get"><span>保存</span></button></div>
+    </div>
+  </div>
+</section>
 <div id="stage" hidden>
   <div class="top"><b id="s-song"></b><span id="s-next"></span></div>
   <div id="s-bars">-</div>
