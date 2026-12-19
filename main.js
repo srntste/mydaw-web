@@ -814,6 +814,17 @@ document.addEventListener('keydown', e => {
 // スペースキーはどのボタンを選んでいても再生/停止にする
 document.addEventListener('keyup', e => { if (e.key === ' ' && !e.target.matches('input[type=text]')) e.preventDefault(); });
 
+/* ---------- 新しい版 ---------- */
+function offerUpdate(v) {
+  $('update').hidden = false; $('updtext').textContent = `新しい版（${v}）があります。ダウンロードは約3MBです。`;
+}
+$('updlater').onclick = () => { $('update').hidden = true; };
+$('updnow').onclick = guard(async () => {
+  if (playing || rec) { say('止めてから押してください。'); return; }
+  $('updnow').disabled = $('updlater').disabled = true; $('updtext').textContent = 'ダウンロードしています。終わると入れ替えて開き直します。';
+  try { await updateInstall(); } finally { $('updnow').disabled = $('updlater').disabled = false; }
+});
+
 /* ---------- 起動 ---------- */
 guard(async () => {
   $('drvbox').hidden = !native; $('micbox').hidden = !ipad;
@@ -823,9 +834,8 @@ guard(async () => {
   showSong(); list();
   if (!native && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   if (native) {
-    // 開いたときに新しい版を確認し、あれば入れ替えて開き直す（録音や再生の前だけ）
-    const v = await Promise.race([updateCheck().catch(() => null), new Promise(r => setTimeout(() => r(null), 8000))]);
-    if (v && !playing && !rec) { say(`新しい版（${v}）に更新しています。少し待つと開き直します。`); await updateInstall(); return; }
+    // 開いたときに新しい版があるかだけ確かめる。入れるかどうかは自分で選ぶ（旅先などで勝手にダウンロードしない）
+    updateCheck().then(v => v && offerUpdate(v)).catch(() => {});
     const d = await drivers();
     $('driver').replaceChildren(...d.map(n => new Option(n, n)));
     if (!d.includes(cfg.driver)) cfg.driver = d.find(n => /AMS-44/i.test(n)) || d[0] || '';
