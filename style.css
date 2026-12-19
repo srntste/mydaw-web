@@ -57,6 +57,8 @@ aside{display:flex;flex-direction:column;min-height:0;border-right:1px solid var
 #stage .btns{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}#stage .btns button{height:64px;min-width:110px;font-size:18px}#s-rec{--c:var(--bad)}
 
 .track[data-track=drum]{--c:var(--drum)}
+.track[data-track=mic]{--c:#ff8fd0;padding-left:22px}
+.track[data-track=mic] strong{cursor:pointer}
 .track.small button{font-size:12px}
 #rec{--c:var(--bad)}#rec svg{fill:var(--bad)}
 #play{--c:var(--ok)}

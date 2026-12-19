@@ -1,11 +1,11 @@
 import { native, ipad, drivers, open, saveFile, pickSave, updateCheck, updateInstall, TRACKS, LAYOUT, INPUTS } from './backend.js';
 import * as store from './store.js';
-import { Recorder, mixWav, channelWav, chans, used, loudest as takePeak } from './take.js';
+import { Recorder, mixWav, balanceWav, channelWav, chans, used, loudest as takePeak } from './take.js';
 import { reduce } from './analyze.js';
 import { beatSec, barSec, startSec, barsText, timeText, parseBpm, tapper, findOnset, segs, segAt, barTime, barAt } from './timing.js';
 
 const $ = id => document.getElementById(id);
-const cfg = store.settings({ driver: '', mic: '1', loop: '0', pan2: 'center', routes: {}, rate: 48000, sound: 0, selected: '', oke: { db: 0, mute: false }, click: { db: -6, mute: false }, drum: { db: 0, mute: false } });
+const cfg = store.settings({ driver: '', mic: '1', loop: '0', mics: {}, routes: {}, rate: 48000, sound: 0, selected: '', oke: { db: 0, mute: false }, click: { db: -6, mute: false }, drum: { db: 0, mute: false } });
 // 出力先の表。つなぎ方ごとに別々に覚える。数字はビットで、1=出力1, 2=出力2, 4=出力3, 8=出力4
 const PRESET = { ab: { oke: 15, drum: 15, click: 12 }, lr: { oke: 1, drum: 1, click: 2 }, all: { oke: 15, drum: 15, click: 15 } };
 for (const [k, p] of [['ab', 'ab'], ['lr', 'lr'], ['music', 'all']]) cfg.routes[k] ??= { ...PRESET[p], vol: Array(8).fill(0) };
@@ -17,7 +17,7 @@ let songs = [], cur = null;            // 曲の一覧と、選んでいる曲
 let out = null, opening = null;        // 音の出口
 let pcm = null, pcmRate = 0, peaks = null, loadId = 0, loading = false;
 let playing = false, pos = 0, posAt = 0, wantUntil = 0, calls = 0, callsAt = 0;
-let takes = [], take = null, drum = null, loop = null; // 録音の一覧、選んでいる録音、そのドラムとミュージックの波形と音
+let takes = [], take = null, drum = null, loop = null, mics = []; // 録音の一覧、選んでいる録音、そのドラムとミュージックの波形と音、マイク2本以上のときのマイクごとの音
 let extra = {};                        // 足したトラックの波形と音（トラックのidごと）
 let ins = 0;                           // 届いている入力の数
 let rec = null;                        // 録音中だけ入る
@@ -37,15 +37,22 @@ const COLORS = ['#a78bfa', '#ffb454', '#4ade80', '#60a5fa'];
 const FIXED = { oke: { key: 'oke', name: 'オケ', slot: 0 }, loop: { key: 'loop', name: 'ミュージック', slot: 2, color: '#8b9dff' }, drum: { key: 'drum', name: 'ドラム', slot: 1 }, click: { key: 'click', name: 'クリック', slot: TRACKS } };
 const added = () => (cur?.tracks ?? []).map(t => ({ key: t.id, name: t.name, slot: t.slot, color: COLORS[(t.slot - 3) % COLORS.length], t }));
 const splitting = () => !!(rec ? rec.take.loop : take?.loop);
-const lanes = () => [FIXED.oke, ...added(), ...(splitting() ? [FIXED.loop] : []), FIXED.drum, FIXED.click];
+/** マイクが2本以上なら、マイクごとのトラック。1本目は1、2本目からは11〜。設定（名前・音量・パン）は入力の番号ごとに残す */
+const MIC_SLOTS = [1, 11, 12, 13];
+const micCfg = c => cfg.mics[c] ??= { db: 0, pan: 0, mute: false };
+const micName = c => cfg.mics[c]?.name || `入力${c + 1}`;
+const micLanes = () => rec ? [] : mics.map(m => ({ key: 'mic' + m.c, name: micName(m.c), slot: m.slot, mic: m.c }));
+const lanes = () => [FIXED.oke, ...added(), ...(splitting() ? [FIXED.loop] : []), FIXED.drum, ...micLanes(), FIXED.click];
+/** ミュートとソロで消えているマイク */
+const micOff = l => micCfg(l.mic).mute || muted(FIXED.drum) || (solo.size && !solo.has(l.key) && !solo.has('drum'));
 const routeName = () => ipad && cfg.mic === '0' ? 'music' : outs() >= 4 ? 'ab' : 'lr';
 /** 出力先のビット。決めていなければオケと同じ */
 const to = l => (l.t ? l.t.to?.[routeName()] : route()[l.key]) ?? route().oke;
 const setTo = (l, v) => { if (l.t) (l.t.to ??= {})[routeName()] = v; else route()[l.key] = v; keepLane(l); };
 const lv = l => l.t ? (l.t.lv ??= {})[routeName()] ??= [0, 0, 0, 0] : route().lv[l.key] ??= [0, 0, 0, 0];
 const solo = new Set(); // ソロにしているトラック。クリックは対象外
-const muted = l => l.t ? !!l.t.mute : l.key === 'loop' ? !!take?.loopMute : cfg[l.key].mute;
-function setMute(l, v) { if (l.t) l.t.mute = v; else if (l.key === 'loop') { if (take) { take.loopMute = v; store.saveTake(take).catch(e => say(e.message, true)); } } else cfg[l.key].mute = v; keepLane(l); }
+const muted = l => l.mic != null ? micCfg(l.mic).mute : l.t ? !!l.t.mute : l.key === 'loop' ? !!take?.loopMute : cfg[l.key].mute;
+function setMute(l, v) { if (l.mic != null) micCfg(l.mic).mute = v; else if (l.t) l.t.mute = v; else if (l.key === 'loop') { if (take) { take.loopMute = v; store.saveTake(take).catch(e => say(e.message, true)); } } else cfg[l.key].mute = v; keepLane(l); }
 /** 足したトラックの設定は曲と一緒に残す。スライダーを動かしている間は書き込みをまとめる */
 let keepTimer = 0;
 function keepLane(l) { if (!l.t) return; const song = cur; clearTimeout(keepTimer); keepTimer = setTimeout(() => songs.includes(song) && store.save([song]).catch(e => say(e.message, true)), 300); }
@@ -58,6 +65,11 @@ function matrix(l) {
     return pair ? (n & 1 ? [0, v] : [v, 0]) : [v / 2, v / 2];
   }).flat();
 }
+/** マイクのトラック: ドラムの出力先と音量に、マイクの音量とパンを掛ける。パンは左右の組で出しているときだけ効く */
+function micMatrix(l) {
+  const bits = to(FIXED.drum), { db, pan } = micCfg(l.mic), g = toGain(db), p = pan / 100, side = [p > 0 ? 1 - p : 1, p < 0 ? 1 + p : 1];
+  return matrix(FIXED.drum).map((v, i) => { const n = i >> 1; return v * g * ((bits >> (n & ~1) & 3) === 3 ? side[n & 1] : 1); });
+}
 /** メーター用: 出している先のうち一番大きい音量 */
 const loudest = l => { const big = outs() >= 4; return Math.max(0, ...lv(l).map((db, i) => to(l) & (big ? 3 << i * 2 : 1 << i) ? toGain(db) : 0)); };
 
@@ -66,7 +78,12 @@ function push() {
   if (!out) return;
   const vol = Array(TRACKS + 1).fill(0), m = Array((TRACKS + 1) * 16).fill(0);
   // 録音中は、前に録った音を鳴らさない
-  for (const l of lanes()) { vol[l.slot] = muted(l) || (rec && (l.key === 'drum' || l.key === 'loop')) || (solo.size && l.key !== 'click' && !solo.has(l.key)) ? 0 : 1; m.splice(l.slot * 16, 16, ...matrix(l)); }
+  for (const l of lanes()) {
+    if (l.mic != null) { vol[l.slot] = micOff(l) ? 0 : 1; m.splice(l.slot * 16, 16, ...micMatrix(l)); continue; }
+    if (l.key === 'drum' && mics.length && !rec) continue; // 1はマイク1本目が使う
+    const soloed = solo.has(l.key) || (l.key === 'drum' && micLanes().some(x => solo.has(x.key)));
+    vol[l.slot] = muted(l) || (rec && (l.key === 'drum' || l.key === 'loop')) || (solo.size && l.key !== 'click' && !soloed) ? 0 : 1; m.splice(l.slot * 16, 16, ...matrix(l));
+  }
   const list = cur ? segs(cur) : [], c = cur?.cycle?.on ? [cur.cycle.a * out.rate, cur.cycle.b * out.rate] : [0, 0];
   const p = [LAYOUT, cfg.sound, cur?.countIn ?? 0, list.length, cur?.sub ?? 1, ...c, ...vol, ...m];
   for (const k of list) p.push(k.start * out.rate, beatSec(k) * out.rate, k.num);
@@ -167,15 +184,26 @@ async function sendClips() {
 const sent = new Set(); // 前の曲のトラックが残らないように、使った場所を覚えておく
 const put = async (slot, c, start) => out?.song(slot, c ? c.pcm : new Int16Array(0), c ? Math.round(start * out.rate) : 0);
 async function sendExtra(slot, t) { const c = t && extra[t.id]; if (c) sent.add(slot); else sent.delete(slot); await put(slot, c, t?.start ?? 0); }
-async function sendTake() { const id = loadId, [d, l] = [drum, loop]; await put(1, d, d?.start); if (id === loadId) await put(2, l, l?.start); }
-/** 録音を [ドラム, ミュージック] に分けて開く */
+async function sendTake() {
+  const id = loadId, at = s => mics.find(m => m.slot === s);
+  const first = mics.length ? at(1) : drum; await put(1, first, first?.start);
+  if (id === loadId) await put(2, loop, loop?.start);
+  for (const s of MIC_SLOTS.slice(1)) if (id === loadId) await put(s, at(s), at(s)?.start);
+}
+/** 録音を [ドラム, ミュージック, マイクごと] に分けて開く。マイクが2本以上なら、ドラムは波形を見せるだけ */
 async function openTake(t, rate) {
-  const one = async part => {
-    if (!t || !chans(t, part).length) return null;
-    try { return { ...toClip(await decode('録音', await (await mixWav(t, part, cfg.pan2)).arrayBuffer(), rate)), start: t.start + (t.shift ?? 0) / 1000 }; }
-    catch (e) { console.error(e); return null; }
-  };
-  return [await one('drum'), await one('loop')];
+  if (!t) return [null, null, []];
+  const start = t.start + (t.shift ?? 0) / 1000;
+  const clip = async blob => { try { return { ...toClip(await decode('録音', await (await blob).arrayBuffer(), rate)), start }; } catch (e) { console.error(e); return null; } };
+  const lp = chans(t, 'loop').length ? await clip(mixWav(t, 'loop')) : null, list = used(t).slice(0, MIC_SLOTS.length);
+  if (list.length < 2) return [chans(t).length ? await clip(mixWav(t)) : null, lp, []];
+  const parts = await store.parts(t.id), ms = [];
+  for (const [i, c] of list.entries()) { const x = await clip(channelWav(t, c, parts)); if (x) ms.push({ ...x, c, slot: MIC_SLOTS[i] }); }
+  if (!ms.length) return [null, lp, []];
+  // 全部を足した波形（表示用）
+  const peaks = new Int16Array(Math.max(...ms.map(m => m.peaks.length)));
+  for (const m of ms) for (let i = 0; i < m.peaks.length; i++) peaks[i] = Math.max(-32768, Math.min(32767, peaks[i] + m.peaks[i]));
+  return [{ peaks, start, frames: Math.max(...ms.map(m => m.pcm.length / 2)) }, lp, ms];
 }
 
 /** 音源のない項目を作って選ぶ。録音ボタンの直後にも使うので、途中で待たない（待つとSafariで音が出せない） */
@@ -183,14 +211,14 @@ function blank() {
   const no = songs.reduce((m, s) => Math.max(m, s.empty ? +(s.name.match(/\d+$/)?.[0] ?? 0) : 0), 0) + 1;
   const s = { id: crypto.randomUUID(), name: `曲なし ${no}`, empty: true, bpm: 120, num: 4, den: 4, offset: 0, countIn: 1, auto: false, order: (songs.at(-1)?.order ?? 0) + 1 };
   songs.push(s); cur = s; cfg.selected = s.id; loadId++; loading = false;
-  pcm = new Int16Array(0); pcmRate = out?.rate || cfg.rate; peaks = take = drum = loop = null; takes = []; extra = {};
+  pcm = new Int16Array(0); pcmRate = out?.rate || cfg.rate; peaks = take = drum = loop = null; takes = []; extra = {}; mics = [];
   showTracks(); showTakes(); showSong(); list(); push(); fit(); seek(startSec(s));
   store.save([s]).catch(e => say(`保存できませんでした（${e.message}）`, true));
 }
 
 async function load() {
   const id = ++loadId, song = cur, rate = out?.rate || cfg.rate;
-  loading = true; pcm = peaks = drum = loop = take = null; takes = []; extra = {}; showTracks(); showTakes(); dirty = true;
+  loading = true; pcm = peaks = drum = loop = take = null; takes = []; extra = {}; mics = []; showTracks(); showTakes(); dirty = true;
   say(`「${song.name}」を読み込んでいます`);
   try {
     const data = song.empty ? null : await store.file(song.id);
@@ -202,7 +230,7 @@ async function load() {
       try { more[t.id] = toClip(await decode(t.name, await store.file(t.id), rate)); } catch (e) { console.error(e); bad.push(t.name); }
     }
     if (id !== loadId) return;
-    takes = found; take = last; [drum, loop] = d; extra = more; ({ pcm, peaks } = buf ? toClip(buf) : { pcm: new Int16Array(0), peaks: null }); pcmRate = rate; showTracks(); showTakes();
+    takes = found; take = last; [drum, loop, mics] = d; extra = more; ({ pcm, peaks } = buf ? toClip(buf) : { pcm: new Int16Array(0), peaks: null }); pcmRate = rate; showTracks(); showTakes();
     if (out) { await sendClips(); if (id !== loadId) return; push(); }
     fit(); seek(startSec(song)); say(bad.length ? `開けないトラックがあります: ${bad.join('、')}` : '', !!bad.length);
     if (song.auto && !song.autoRes) detect(song);
@@ -440,11 +468,11 @@ async function keep(r) {
     const quiet = takePeak(t, 'drum') < .001, noMusic = t.loop && takePeak(t, 'loop') < .001;
     if (quiet) say(`録音しましたが、ドラムがほぼ無音です。${t.loop ? 'マイクを3番と4番の端子に挿しているか、' : ''}入力つまみとマイクを確認してください。`, true);
     else if (noMusic) say('ドラムは録れましたが、ミュージックが無音です。AMS-44のLOOPBACKをオン、切替スイッチをMUSICにして、曲がAMS-44から鳴っているか確認してください。', true);
-    else say(t.loop ? `ミュージックとドラムを別々に録音しました。${t.loopMute ? '曲と二重になるので、ミュージックはミュートしてあります。' : ''}` : `録音しました（マイク${used(t).length}本）`);
+    else say(t.loop ? `ミュージックとドラムを別々に録音しました。${t.loopMute ? '曲と二重になるので、ミュージックはミュートしてあります。' : ''}` : used(t).length > 1 ? `録音しました（マイク${used(t).length}本）。マイクごとに音量とパンを決めると、「ドラムだけ保存」でその通りにまとめます。` : '録音しました');
   } finally { loading = false; showTracks(); push(); dirty = true; }
 }
 async function useTake(t) {
-  take = t; showTakes(); [drum, loop] = await openTake(t, out?.rate || cfg.rate); showTracks(); dirty = true;
+  take = t; showTakes(); [drum, loop, mics] = await openTake(t, out?.rate || cfg.rate); showTracks(); dirty = true;
   await sendTake(); push(); if (cur) seek(startSec(cur));
 }
 function seek(sec) {
@@ -486,7 +514,8 @@ async function poll() {
           if (playing && !s.data[0]) { playing = false; showPlay(); o.stop(); if (cur) seek(startSec(cur)); }
           else { pos = s.data[1] / o.rate; posAt = now; }
         }
-        for (const l of lanes()) if (els[l.key]) meter(l.key, s.data[2 + l.slot] * loudest(l));
+        const micLv = l => s.data[2 + l.slot] * toGain(micCfg(l.mic).db), ml = micLanes();
+        for (const l of lanes()) if (els[l.key]) meter(l.key, l.mic != null ? micLv(l) : l.key === 'drum' && ml.length ? Math.max(0, ...ml.map(micLv)) * loudest(l) : s.data[2 + l.slot] * loudest(l));
         inputs(s.data[INPUTS], s.data.slice(INPUTS + 1));
       }
     }
@@ -497,7 +526,7 @@ async function poll() {
 /* ---------- 波形 ---------- */
 const canvas = $('wave'), g = canvas.getContext('2d');
 const RULER = 26, lane = key => { const e = els[key]; return [e.offsetTop - canvas.parentElement.offsetTop, e.offsetHeight]; };
-const drumEnd = () => drum ? drum.start + drum.pcm.length / 2 / pcmRate : 0;
+const drumEnd = () => drum ? drum.start + (drum.frames ?? drum.pcm.length / 2) / pcmRate : 0;
 /** 曲の終わり（足したトラックも含めて一番長い音源）。音源がなければ0 */
 const songEnd = () => Math.max((pcm?.length ?? 0) / 2 / pcmRate || 0, ...added().map(({ t }) => extra[t.id] ? t.start + extra[t.id].pcm.length / 2 / pcmRate : 0));
 /** 再生が終わる位置。曲がなければ録音の終わり、それもなければ終わりはない */
@@ -564,7 +593,7 @@ function draw() {
   if (peaks) wave('oke', { pcm, peaks }, 0, pcmRate, '#0c2630', '#22d3ee');
   for (const l of added()) if (extra[l.key]) wave(l.key, extra[l.key], l.t.start, pcmRate, null, l.color);
   if (rec) { wave('drum', { peaks: rec.views[0].peaks }, rec.take.start, rec.take.rate, '#3a0d18', '#ff4d5e'); if (rec.take.loop) wave('loop', { peaks: rec.views[1].peaks }, rec.take.start, rec.take.rate, null, FIXED.loop.color); }
-  else { if (drum) wave('drum', drum, drum.start, pcmRate, '#2e1022', '#ff4da6'); if (loop && els.loop) wave('loop', loop, loop.start, pcmRate, null, FIXED.loop.color); }
+  else { if (drum) wave('drum', drum, drum.start, pcmRate, '#2e1022', '#ff4da6'); if (loop && els.loop) wave('loop', loop, loop.start, pcmRate, null, FIXED.loop.color); for (const m of mics) if (els['mic' + m.c]) wave('mic' + m.c, m, m.start, pcmRate, null, '#ff8fd0'); }
   if (cur) { const x = X(cur.offset); g.fillStyle = '#ffc83d'; g.fillRect(Math.round(x), 0, 1, h); g.beginPath(); g.moveTo(x, 0); g.lineTo(x + 7, 0); g.lineTo(x, 8); g.fill(); }
   g.fillStyle = '#262c3b'; for (const l of lanes()) if (els[l.key]) g.fillRect(0, lane(l.key)[0] - 1, w, 1);
 }
@@ -638,13 +667,37 @@ function buildTrack(l) {
   show();
   return el;
 }
+/** マイクのトラック。名前を押すと名前を変えられる */
+function buildMic(l) {
+  const el = els[l.key] = Object.assign(document.createElement('div'), { className: 'track' }), m = micCfg(l.mic);
+  el.dataset.track = 'mic';
+  el.innerHTML = `<div class="r"><strong title="押すと名前を変えられます"></strong><button data-k="solo" title="ソロ（このマイクだけ鳴らす）">S</button><button data-k="mute" title="ミュート">M</button></div>
+    <div class="r"><span class="lab">音量</span><input type="range" data-k="db" min="-60" max="12" step="0.5" aria-label="音量"><output></output></div>
+    <div class="r"><span class="lab">パン</span><input type="range" data-k="pan" min="-100" max="100" step="5" aria-label="パン"><output></output></div>
+    <div class="meter"><i></i><s></s></div>`;
+  const title = el.querySelector('strong'); title.textContent = l.name;
+  title.onclick = () => { const v = prompt('マイクの名前（空にすると元に戻ります）', micName(l.mic)); if (v === null) return; m.name = v.trim() || undefined; title.textContent = micName(l.mic); push(); };
+  const text = { db: dbText, pan: v => v ? (v < 0 ? 'L' : 'R') + Math.abs(v) : 'C' };
+  el.querySelectorAll('input').forEach(r => {
+    const k = r.dataset.k, put = v => { m[k] = v; r.value = v; r.nextElementSibling.textContent = text[k](v); ready = null; push(); };
+    r.value = m[k]; r.nextElementSibling.textContent = text[k](m[k]);
+    r.oninput = () => put(+r.value); r.ondblclick = () => put(0);
+  });
+  const so = el.querySelector('[data-k=solo]'), mute = el.querySelector('[data-k=mute]'), show = () => mute.setAttribute('aria-pressed', String(m.mute));
+  so.setAttribute('aria-pressed', String(solo.has(l.key)));
+  so.onclick = () => { if (solo.has(l.key)) solo.delete(l.key); else solo.add(l.key); for (const k in els) els[k].querySelector('[data-k=solo]')?.setAttribute('aria-pressed', String(solo.has(k))); ready = null; push(); };
+  mute.onclick = () => { m.mute = !m.mute; show(); ready = null; push(); };
+  show();
+  return el;
+}
 /** トラックの並びを作り直す。元からある3本はそのまま使い、足した分だけ入れ替える */
 function showTracks() {
   const list = lanes(), box = $('lanes');
-  for (const key in els) if (!(key in cfg) || key === 'loop') { els[key].remove(); delete els[key]; delete hold[key]; solo.delete(key); }
-  box.style.gridTemplateRows = ['26px', ...list.map(l => l.t ? '158px' : { oke: 'minmax(146px,1fr)', loop: '130px', drum: 'minmax(250px,1.1fr)', click: '146px' }[l.key])].join(' ');
+  const keep = new Set(list.map(l => l.key));
+  for (const key in els) if (!(key in cfg) || key === 'loop') { els[key].remove(); delete els[key]; delete hold[key]; if (!keep.has(key)) solo.delete(key); }
+  box.style.gridTemplateRows = ['26px', ...list.map(l => l.t ? '158px' : l.mic != null ? '134px' : { oke: 'minmax(146px,1fr)', loop: '130px', drum: 'minmax(250px,1.1fr)', click: '146px' }[l.key])].join(' ');
   let prev = box.querySelector('.corner');
-  list.forEach((l, i) => { const e = els[l.key] ?? buildTrack(l); e.style.gridRow = i + 2; if (prev.nextElementSibling !== e) prev.after(e); prev = e; });
+  list.forEach((l, i) => { const e = els[l.key] ?? (l.mic != null ? buildMic(l) : buildTrack(l)); e.style.gridRow = i + 2; if (prev.nextElementSibling !== e) prev.after(e); prev = e; });
   $('view').style.gridRow = `1 / ${list.length + 2}`;
   showRoutes(); dirty = true;
 }
@@ -690,7 +743,9 @@ let shiftTimer = 0;
 function setShift(v) {
   if (!take || rec) return;
   take.shift = v; showShift();
-  for (const [slot, c] of [[1, drum], [2, loop]]) if (c) { c.start = take.start + v / 1000; out?.move(slot, Math.round(c.start * out.rate)); }
+  const at = take.start + v / 1000;
+  for (const c of [drum, loop, ...mics]) if (c) c.start = at;
+  for (const [slot, c] of [[1, mics.length ? null : drum], [2, loop], ...mics.map(m => [m.slot, m])]) if (c) out?.move(slot, Math.round(at * out.rate));
   dirty = true; const t = take; clearTimeout(shiftTimer); shiftTimer = setTimeout(() => store.saveTake(t).catch(e => say(e.message, true)), 300);
 }
 $('tshift').oninput = () => setShift(+$('tshift').value); $('tshift').ondblclick = () => setShift(0);
@@ -708,7 +763,10 @@ const stamp = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'
 /** ドラムを保存する。保存できたらtrue */
 const exportTake = split => guard(async () => {
   if (playing || loading || !take) { say('止めてから保存してください。'); return false; }
-  let key = take.id + split, base = `${cur.name}_ドラム${take.no}_${stamp(take.date)}`;
+  // マイクが2本以上なら、マイクごとの音量・パンでまとめる（ミュートとソロも反映）
+  const ml = micLanes(), mix = ml.filter(l => !micCfg(l.mic).mute && (!ml.some(x => solo.has(x.key)) || solo.has(l.key))).map(l => ({ c: l.mic, gain: toGain(micCfg(l.mic).db), pan: micCfg(l.mic).pan / 100 }));
+  if (!split && ml.length && !mix.length) { say('マイクが全部ミュートになっています。'); return false; }
+  let key = take.id + split + (ml.length ? JSON.stringify(mix) : ''), base = `${cur.name}_ドラム${take.no}_${stamp(take.date)}`;
   if (native) {
     // Windowsでは、保存する場所と名前を選んでもらう
     const path = await pickSave(base, cfg.saveDir);
@@ -717,7 +775,7 @@ const exportTake = split => guard(async () => {
   }
   if (ready?.key !== key) {
     say('ドラムを保存しています');
-    const list = split ? await Promise.all(used(take).map(async c => [`${base}_入力${c + 1}`, await channelWav(take, c)])) : [[base, await mixWav(take, 'drum', cfg.pan2)]];
+    const list = split ? await Promise.all(used(take).map(async c => [`${base}_入力${c + 1}`, await channelWav(take, c)])) : [[base, await (ml.length ? balanceWav(take, mix) : mixWav(take))]];
     if (native) for (const f of list) f[0] += '.wav';
     ready = { key, list };
   }
@@ -787,7 +845,7 @@ $('del').onclick = guard(async () => {
   if (!sure) { label.textContent = '本当に？'; sure = setTimeout(reset, 3000); return; }
   reset();
   const i = songs.indexOf(cur); await store.remove(cur); songs.splice(i, 1);
-  loadId++; loading = false; cur = null; pcm = peaks = drum = loop = take = null; takes = []; extra = {}; showTracks(); showTakes(); pos = 0; view = { start: 0, span: 10 }; dirty = true; showSong(); list(); push();
+  loadId++; loading = false; cur = null; pcm = peaks = drum = loop = take = null; takes = []; extra = {}; mics = []; showTracks(); showTakes(); pos = 0; view = { start: 0, span: 10 }; dirty = true; showSong(); list(); push();
   if (songs.length) await select(songs[Math.min(i, songs.length - 1)]);
 });
 $('device').onclick = () => { const p = $('panel'); p.hidden = !p.hidden; $('device').setAttribute('aria-expanded', String(!p.hidden)); if (p.hidden) tones(null); };
@@ -796,10 +854,6 @@ $('loop').onchange = () => {
   cfg.loop = $('loop').value; store.saveSettings(cfg); $('loop').blur();
   say(cfg.loop === '1' ? 'マイクは3番と4番の端子に挿し、AMS-44のLOOPBACKをオン、切替スイッチをMUSICにしてください。' : 'AMS-44のLOOPBACKはオフにしてください。オンのままだと、曲がマイク1・2に混ざります。');
 };
-$('pan2').onchange = guard(async () => {
-  cfg.pan2 = $('pan2').value; store.saveSettings(cfg); $('pan2').blur(); ready = null;
-  if (take && !rec) await useTake(take);
-});
 const reconnect = guard(async () => { await disconnect(); await connect(); });
 $('connect').onclick = reconnect;
 for (const id of ['driver', 'mic']) $(id).onchange = () => { cfg[id] = $(id).value; store.saveSettings(cfg); reconnect(); };
@@ -832,7 +886,7 @@ $('updnow').onclick = guard(async () => {
 /* ---------- 起動 ---------- */
 guard(async () => {
   $('drvbox').hidden = !native; $('micbox').hidden = !ipad;
-  $('asio').hidden = !native; $('mic').value = cfg.mic; $('loopbox').hidden = ipad; $('loop').value = cfg.loop; $('pan2').value = cfg.pan2;
+  $('asio').hidden = !native; $('mic').value = cfg.mic; $('loopbox').hidden = ipad; $('loop').value = cfg.loop;
   showSong(); showTakes(); showUndo(); deviceLabel(); list(); frame(); poll();
   songs = await store.songs(); cur = songs.find(s => s.id === cfg.selected) || songs[0] || null;
   showSong(); list();

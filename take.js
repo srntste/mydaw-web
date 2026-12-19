@@ -47,31 +47,23 @@ export class Recorder {
   async end() { this.flush(); await this.saving; return this.take; }
 }
 
-// 4入力のときは 1・2=中央、3=左、4=右（キック、スネア、オーバーヘッドL/R）
-const PAN = [[1, 1], [1, 1], [1, 0], [0, 1]];
-
-/** 1本にまとめたWAV。使っている入力が1本ならモノラル、2本なら pan2 で「真ん中にまとめる(center)」か「左右に分ける(lr)」。 */
-export async function mixWav(t, part = 'drum', pan2 = 'center') {
+/** 1本にまとめたWAV。使っている入力が1本ならモノラル、ミュージックの2本はそのままL/R、ドラムの複数本は同じ音量で真ん中に */
+export async function mixWav(t, part = 'drum') {
   const parts = await store.parts(t.id), list = used(t, part);
   if (t.ch === 1) return wav(1, t.rate, parts);
   if (list.length === 1) return pick(t, list, parts);
-  if (list.length === 2) {
-    if (part === 'drum' && pan2 !== 'lr') return center(t, list, parts);
-    return t.ch === 2 ? wav(2, t.rate, parts) : pick(t, list, parts);
-  }
-  const each = f => parts.forEach((p, n) => { const b = new Uint8Array(p); for (let i = 0, k = 0; i < b.length; i += t.ch * 3, k++) { let l = 0, r = 0; for (let c = 0; c < t.ch; c++) { const v = read(b, i + c * 3); l += v * PAN[c][0]; r += v * PAN[c][1]; } f(l, r, n, k); } });
+  if (part === 'loop') return t.ch === 2 ? wav(2, t.rate, parts) : pick(t, list, parts);
+  return balanceWav(t, list.map(c => ({ c, gain: 1, pan: 0 })), parts);
+}
+/** マイクごとの音量（倍率）とパン（-1=左〜1=右）で2chにまとめる。割れるときだけ全体を下げる */
+export async function balanceWav(t, list, parts) {
+  parts ??= await store.parts(t.id);
+  const g = list.map(({ gain, pan }) => [gain * (pan > 0 ? 1 - pan : 1), gain * (pan < 0 ? 1 + pan : 1)]);
+  const each = f => parts.forEach((p, n) => { const b = new Uint8Array(p); for (let i = 0, k = 0; i < b.length; i += t.ch * 3, k++) { let l = 0, r = 0; for (let j = 0; j < list.length; j++) { const v = read(b, i + list[j].c * 3); l += v * g[j][0]; r += v * g[j][1]; } f(l, r, n, k); } });
   let max = 1; each((l, r) => { max = Math.max(max, Math.abs(l), Math.abs(r)); });
   const out = parts.map(p => new Uint8Array(p.byteLength / t.ch * 2));
   each((l, r, n, k) => { put(out[n], k * 6, l / max); put(out[n], k * 6 + 3, r / max); });
   return wav(2, t.rate, out);
-}
-/** 2本のマイクを足して1本に。割れるときだけ全体を下げる */
-function center(t, list, parts) {
-  const each = f => parts.forEach((p, n) => { const b = new Uint8Array(p); for (let i = 0, k = 0; i < b.length; i += t.ch * 3, k++) { let v = 0; for (const c of list) v += read(b, i + c * 3); f(v, n, k); } });
-  let max = 1; each(v => { max = Math.max(max, Math.abs(v)); });
-  const out = parts.map(p => new Uint8Array(p.byteLength / t.ch));
-  each((v, n, k) => put(out[n], k * 3, v / max));
-  return wav(1, t.rate, out);
 }
 export const channelWav = async (t, c, parts) => pick(t, [c], parts ?? await store.parts(t.id));
 /** 指定した入力だけを、録ったままの音で取り出す */

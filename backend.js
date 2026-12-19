@@ -2,7 +2,7 @@
 export const native = !!window.__TAURI__;
 const CHUNK = 1 << 17;
 /** エンジンに置ける音源の数と、status().data の中で入力の数が入る場所（crates/engine の TRACKS, STATUS） */
-export const TRACKS = 11, LAYOUT = 3, INPUTS = 2 + TRACKS + 1 + 8;
+export const TRACKS = 14, LAYOUT = 4, INPUTS = 2 + TRACKS + 1 + 8;
 const invoke = (...a) => window.__TAURI__.core.invoke(...a);
 
 export const drivers = () => native ? invoke('drivers') : Promise.resolve([]);
