@@ -465,7 +465,7 @@ async function keep(r) {
     if (r.error) throw new Error(`録音を最後まで保存できませんでした（${r.error.message}）。端末の空き容量を確認してください。`);
     if (!t.frames) throw new Error('マイクの音が届きませんでした。録音は残っていません。');
     takes.push(t); await useTake(t);
-    const quiet = takePeak(t, 'drum') < .001, noMusic = t.loop && takePeak(t, 'loop') < .001;
+    const quiet = !used(t).length, noMusic = t.loop && takePeak(t, 'loop') < .001;
     if (quiet) say(`録音しましたが、ドラムがほぼ無音です。${t.loop ? 'マイクを3番と4番の端子に挿しているか、' : ''}入力つまみとマイクを確認してください。`, true);
     else if (noMusic) say('ドラムは録れましたが、ミュージックが無音です。AMS-44のLOOPBACKをオン、切替スイッチをMUSICにして、曲がAMS-44から鳴っているか確認してください。', true);
     else say(t.loop ? `ミュージックとドラムを別々に録音しました。${t.loopMute ? '曲と二重になるので、ミュージックはミュートしてあります。' : ''}` : used(t).length > 1 ? `録音しました（マイク${used(t).length}本）。マイクごとに音量とパンを決めると、「ドラムだけ保存」でその通りにまとめます。` : '録音しました');

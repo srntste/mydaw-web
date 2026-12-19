@@ -13,11 +13,13 @@ function put(b, i, v) { const n = Math.round(Math.max(-1, Math.min(1, v)) * 8388
 /** 録音の中で、ドラム（またはミュージック）が入っている入力の番号 */
 export const chans = (t, part = 'drum') => t.loop ? (part === 'drum' ? [2, 3] : [0, 1]) : part === 'drum' ? Array.from({ length: t.ch }, (_, i) => i) : [];
 export const loudest = (t, part) => Math.max(0, ...chans(t, part).map(c => t.peak[c]));
-/** 実際にマイクが挿してある入力。何も挿していない入力も完全な無音にはならないので、一番大きい入力より40dB以上小さければ使っていないとみなす */
+/** 実際にマイクが挿してある入力。何も挿していない入力も完全な無音にはならないので、
+   -40dBに届かないか、一番大きい入力より40dB以上小さければ使っていないとみなす。どれも届かなければ空 */
+const HEARD = .01;
 export function used(t, part = 'drum') {
   const list = chans(t, part), max = loudest(t, part);
-  if (part !== 'drum' || !max) return list;
-  return list.filter(c => t.peak[c] > max / 100);
+  if (part !== 'drum') return list;
+  return list.filter(c => t.peak[c] >= HEARD && t.peak[c] > max / 100);
 }
 
 /** 録音中のデータを受け取り、5秒ごとに端末へ保存する。途中で落ちてもそこまでは残る。 */
@@ -51,6 +53,8 @@ export class Recorder {
 export async function mixWav(t, part = 'drum') {
   const parts = await store.parts(t.id), list = used(t, part);
   if (t.ch === 1) return wav(1, t.rate, parts);
+  // どの入力にも音がなければ、一番大きい1本だけ
+  if (!list.length) list.push(chans(t, part).reduce((a, c) => t.peak[c] > t.peak[a] ? c : a));
   if (list.length === 1) return pick(t, list, parts);
   if (part === 'loop') return t.ch === 2 ? wav(2, t.rate, parts) : pick(t, list, parts);
   return balanceWav(t, list.map(c => ({ c, gain: 1, pan: 0 })), parts);
